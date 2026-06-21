@@ -4,8 +4,12 @@ __pycache__/
 .venv/
 venv/
 
-# training checkpoints (large, regenerable)
-models/
+# training checkpoints: TRACK the small PPO policy .zip files — they're the
+# experiment lineage referenced in docs/v0.7-rl-experiment-log.md (~260KB each,
+# e.g. ppo_p2c.zip is what server/policy.json was exported from). Ignore anything
+# else heavy that lands in models/ (tensorboard runs, replay buffers, VecNormalize).
+models/*
+!models/*.zip
 
 # config.generated.json is INTENTIONALLY tracked (not ignored): it's the numbers the
 # Python sim trains on, and a diff in it during a PR is a useful "dynamics changed"

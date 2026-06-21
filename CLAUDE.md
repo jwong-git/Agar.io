@@ -12,6 +12,14 @@ An Agar.io clone built incrementally over multiple sessions. The user is a comfo
 - The user **frequently tweaks `shared/config.ts` in the IDE** while playing — preserve any local changes when re-writing the file (re-read with Bash if the Write tool blocks on "modified since read"; user changes that you didn't make are intentional).
 - **Don't introduce a UI element without wiring it through every layer.** Adding a new entity = update `shared/protocol.ts`, server data structures, server snapshot building, `src/network.ts` Snapshot type, `src/render.ts` draw function, `src/main.ts` state passing. Skipping a layer breaks rendering or types.
 
+## Git / artifact-tracking conventions (read `training/.gitignore` before touching ignores)
+
+`training/.gitignore` encodes deliberate, non-obvious decisions. **Do not "clean up" or override these from the root `.gitignore` — read the in-file comments first.**
+
+- **`training/config.generated.json` is INTENTIONALLY tracked**, not ignored. It's the numbers the Python sim trains on; a diff during review is a useful "dynamics changed" signal. Never add it to any `.gitignore`. Regenerate with `npx tsx training/export-config.ts` after editing `shared/config.ts`.
+- **`training/models/*.zip` checkpoints ARE versioned** (they're tiny, ~260KB, and are the experiment lineage referenced in `docs/v0.7-rl-experiment-log.md`; `ppo_p2c.zip` is what `server/policy.json` was exported from). Other heavier files in `models/` (tensorboard runs, replay buffers) stay ignored via `models/*` + `!models/*.zip`.
+- **`server/policy.json` is the deployed brain** (loaded at server boot) and is tracked. `training/.venv/` and `__pycache__/` are ignored.
+
 ## Architecture invariants (do not break)
 
 - **Server is the only source of truth.** Clients send input + events; they render whatever the server sends. Never compute authoritative game state in `src/`.
