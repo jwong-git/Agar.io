@@ -38,20 +38,30 @@ export class Network {
   // client-measured snapshot arrival rate (Hz), EMA. Reflects what THIS client
   // actually receives (server TPS + network delivery), vs the server-reported tps.
   recvHz = 0;
+  // watch-only mode (no cell) + the server's current sim-speed multiplier.
+  readonly spectating: boolean;
+  simSpeed = 1;
   private lastStateAt = 0;
   private recvIntervalEma = 0;
   onDead: (killedBy: string | null) => void = () => {};
   onDisconnect: () => void = () => {};
 
-  constructor(url: string, name: string, color?: string) {
+  constructor(url: string, name: string, color?: string, spectate = false) {
+    this.spectating = spectate;
     this.ws = new WebSocket(url);
-    this.ws.onopen = () => this.send({ type: "join", name, color });
+    this.ws.onopen = () =>
+      spectate ? this.send({ type: "spectate" }) : this.send({ type: "join", name, color });
     this.ws.onmessage = (ev) => this.handle(JSON.parse(ev.data));
     this.ws.onclose = () => this.onDisconnect();
   }
 
   respawn(name: string, color?: string): void {
     this.send({ type: "join", name, color });
+  }
+
+  // fast-forward the whole sim (spectator dev tool). Clamped server-side to 1..10.
+  setSpeed(multiplier: number): void {
+    this.send({ type: "setSpeed", multiplier });
   }
 
   sendInput(targetX: number, targetY: number): void {
@@ -88,6 +98,7 @@ export class Network {
         this.recvHz = 1000 / this.recvIntervalEma;
       }
       this.lastStateAt = receivedAt;
+      this.simSpeed = msg.simSpeed;
       this.snapshots.push({
         serverTime: msg.t,
         receivedAt,

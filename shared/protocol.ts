@@ -73,7 +73,10 @@ export type ClientMessage =
   | { type: "join"; name: string; color?: string }
   | { type: "input"; targetX: number; targetY: number }
   | { type: "split" }
-  | { type: "eject" };
+  | { type: "eject" }
+  // spectator / dev tools: watch without spawning a cell, and fast-forward the sim.
+  | { type: "spectate" }
+  | { type: "setSpeed"; multiplier: number };
 
 export type ServerMessage =
   | { type: "welcome"; id: string; world: { width: number; height: number } }
@@ -83,6 +86,8 @@ export type ServerMessage =
       // effective server tick rate (EMA of the real inter-tick interval). Drops
       // below tickRate when the process is CPU-throttled/descheduled. Shown in HUD.
       tps: number;
+      // current sim-speed multiplier (1 = normal). >1 when a spectator fast-forwards.
+      simSpeed: number;
       cells: CellSnapshot[];
       food: FoodSnapshot[];
       blobs: BlobSnapshot[];

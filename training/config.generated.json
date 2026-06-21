@@ -1,0 +1,107 @@
+{
+  "__generated": "DO NOT EDIT — emitted by training/export-config.ts from shared/config.ts",
+  "__configHash": "71c67ebcfac26bfc",
+  "config": {
+    "port": 8080,
+    "tickRate": 30,
+    "world": {
+      "width": 5000,
+      "height": 5000,
+      "gridSize": 50
+    },
+    "player": {
+      "startMass": 10,
+      "minMass": 10,
+      "baseSpeed": 600,
+      "decayRate": 0.002,
+      "eatRatio": 1.25,
+      "maxCells": 16,
+      "splitMinMass": 35,
+      "splitVelocity": 1200,
+      "splitFriction": 0.92,
+      "mergeCooldownBase": 10000,
+      "mergeCooldownPerMass": 25
+    },
+    "bots": {
+      "count": 5
+    },
+    "eject": {
+      "minCellMass": 10,
+      "costMass": 16,
+      "blobMass": 12,
+      "initialVelocity": 1100,
+      "friction": 0.92,
+      "radius": 8
+    },
+    "virus": {
+      "count": 30,
+      "maxCount": 60,
+      "mass": 100,
+      "popThreshold": 133,
+      "friction": 0.92,
+      "feedThreshold": 7,
+      "shootVelocity": 900
+    },
+    "mother": {
+      "count": 3,
+      "mass": 300,
+      "popThreshold": 400,
+      "consumeMassRatio": 0.8,
+      "consumeConvertRate": 0.9,
+      "consumedSizeFactor": 1,
+      "spawnInterval": 1500,
+      "foodPerSpawn": 2,
+      "foodPerConsumedMass": 0.04,
+      "foodMassCost": 1,
+      "maxSpawnedFood": 150,
+      "maxTotalBonusFood": 1000,
+      "foodInitialVelocity": 500,
+      "foodFrictionMin": 0.85,
+      "foodFrictionMax": 0.9
+    },
+    "speedCell": {
+      "count": 5,
+      "mass": 60,
+      "buffDurationMs": 30000,
+      "speedMultiplier": 1.2,
+      "respawnInterval": 1200
+    },
+    "explosive": {
+      "count": 5,
+      "mass": 80,
+      "consumableMinMass": 1,
+      "rageSpeedMultiplier": 2,
+      "explodePieces": 6,
+      "respawnInterval": 2500
+    },
+    "antiAging": {
+      "count": 5,
+      "mass": 80,
+      "consumableMinMass": 1,
+      "decayMultiplier": 0.5,
+      "buffDurationMs": 30000,
+      "respawnInterval": 2500
+    },
+    "magnet": {
+      "count": 5,
+      "mass": 80,
+      "consumableMinMass": 1,
+      "buffDurationMs": 30000,
+      "respawnInterval": 2500,
+      "pullRadiusMultiplier": 1.6,
+      "pullLerp": 0.12
+    },
+    "food": {
+      "count": 1500,
+      "mass": 1,
+      "radius": 5
+    },
+    "radiusScale": 4,
+    "zoomBase": 6,
+    "minZoom": 0.5,
+    "maxZoom": 2.5,
+    "maxRenderWidth": 1920,
+    "maxRenderHeight": 1080,
+    "spatialGridCellSize": 200
+  }
+}

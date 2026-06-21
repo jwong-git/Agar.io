@@ -34,6 +34,13 @@ export const CONFIG = {
     mergeCooldownPerMass: 25,
   },
 
+  // v0.7: AI opponents. Driven by the trained brain (server/policy.json) when it
+  // loads and passes its version check; otherwise by the rule-based scripted bot.
+  // count = how many to spawn at server boot (0 disables bots entirely).
+  bots: {
+    count: 10, // 5->10: bigger map needs more bots for real opponent density (Phase 2)
+  },
+
   eject: {
     minCellMass: 10,
     costMass: 16,
@@ -44,7 +51,7 @@ export const CONFIG = {
   },
 
   virus: {
-    count: 30,
+    count: 0, // was 30 — disabled to watch food-only bot behavior
     // world-wide cap on live viruses. feedViruses only adds (never removes), so
     // without this they accumulate over a session and grow tick + snapshot cost.
     // (v0.6.8)
@@ -57,7 +64,7 @@ export const CONFIG = {
   },
 
   mother: {
-    count: 3,
+    count: 0, // was 3 — disabled to watch food-only bot behavior
     mass: 300,
     // cells with mass >= popThreshold × (effectiveMass / mass) pop on the mother
     // (virus-style), obtaining its FULL effective mass (300 + consumedMass). this
@@ -104,7 +111,7 @@ export const CONFIG = {
   },
 
   speedCell: {
-    count: 5,
+    count: 0, // was 5 — disabled to watch food-only bot behavior
     mass: 60,
     // no mass restriction — any cell can consume a speed cell
     buffDurationMs: 30000,
@@ -113,7 +120,7 @@ export const CONFIG = {
   },
 
   explosive: {
-    count: 5,
+    count: 0, // was 5 — disabled to watch food-only bot behavior
     mass: 80,
     // minimum cell mass to eat the explosive (1 = any cell can take the risk)
     consumableMinMass: 1,
@@ -123,7 +130,7 @@ export const CONFIG = {
   },
 
   antiAging: {
-    count: 5,
+    count: 0, // was 5 — disabled to watch food-only bot behavior
     mass: 80,
     // minimum cell mass to consume it (1 = any cell)
     consumableMinMass: 1,
@@ -134,7 +141,7 @@ export const CONFIG = {
   },
 
   magnet: {
-    count: 5,
+    count: 0, // was 5 — disabled to watch food-only bot behavior
     mass: 80,
     // minimum cell mass to consume it (1 = any cell)
     consumableMinMass: 1,

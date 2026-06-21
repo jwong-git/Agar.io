@@ -1,0 +1,18 @@
+# Python training stack for v0.7 RL bots. CPU-only (the policy is a small MLP over a
+# vector observation — PPO is bottlenecked on the env step, not the net, so a GPU
+# gives no benefit here; see docs/v0.7-rl-bots-plan.md "Training hardware").
+#
+# Install (recommended in a venv):
+#   python -m venv .venv
+#   .venv\Scripts\activate        (Windows PowerShell)
+#   pip install -r requirements.txt
+#
+# torch: install the CPU wheel to avoid pulling CUDA you won't use:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+torch
+stable-baselines3>=2.3
+gymnasium>=0.29
+numpy>=1.26
+# progress bar for train.py (SB3 progress_bar=True needs these)
+tqdm
+rich

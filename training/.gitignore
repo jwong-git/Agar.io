@@ -1,0 +1,12 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# training checkpoints (large, regenerable)
+models/
+
+# config.generated.json is INTENTIONALLY tracked (not ignored): it's the numbers the
+# Python sim trains on, and a diff in it during a PR is a useful "dynamics changed"
+# signal. Regenerate it with `npx tsx training/export-config.ts` after editing config.ts.

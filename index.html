@@ -240,6 +240,41 @@
         pointer-events: none; letter-spacing: 0.5px;
       }
       #disconnectBanner.show { display: block; }
+
+      /* secondary action on the start overlay (Watch Bots) */
+      .overlay button.secondary {
+        background: rgba(127,127,127,0.18);
+        color: var(--text);
+        border: 1px solid rgba(127,127,127,0.35);
+        box-shadow: none;
+        font-size: 15px; padding: 9px 24px;
+      }
+      .overlay button.secondary:hover {
+        background: rgba(127,127,127,0.3);
+        box-shadow: none;
+      }
+
+      /* spectator god-view control bar */
+      #spectateBar {
+        position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
+        display: none; align-items: center; gap: 8px; z-index: 8;
+        background: var(--leaderboard-bg); padding: 8px 12px; border-radius: 10px;
+        box-shadow: 0 4px 16px rgba(0,0,0,0.3);
+        font-size: 13px;
+      }
+      #spectateBar .sp-label {
+        font-weight: 600; margin-right: 4px; opacity: 0.9;
+        font-variant-numeric: tabular-nums;
+      }
+      #spectateBar button {
+        font-size: 13px; padding: 6px 12px; border-radius: 6px; cursor: pointer;
+        border: 1px solid rgba(127,127,127,0.35);
+        background: rgba(127,127,127,0.15); color: var(--text);
+        font-family: inherit; font-weight: 600;
+      }
+      #spectateBar button:hover { background: rgba(127,127,127,0.3); }
+      #spectateBar #spectateExit { margin-left: 6px; color: #ff6a6a; }
+      #spectateBar .hint-zoom { opacity: 0.55; font-size: 11px; margin-left: 4px; }
     </style>
   </head>
   <body>
@@ -252,6 +287,15 @@
     <div id="buffs"></div>
     <div id="netstat"></div>
     <div id="disconnectBanner">⚠ Lost connection to server — reconnecting…</div>
+    <div id="spectateBar">
+      <span class="sp-label">👁 Spectating · <span id="spectateSpeed">1×</span></span>
+      <button data-speed="1">1×</button>
+      <button data-speed="2">2×</button>
+      <button data-speed="4">4×</button>
+      <button data-speed="8">8×</button>
+      <span class="hint-zoom">scroll to zoom</span>
+      <button id="spectateExit">✕ Exit</button>
+    </div>
     <div id="controls">
       <kbd>Mouse</kbd> move &nbsp; <kbd>Space</kbd> split &nbsp; <kbd>W</kbd> eject mass
     </div>
@@ -265,7 +309,10 @@
           <input id="name" type="text" placeholder="Your name" maxlength="16" autofocus />
           <input id="color" type="color" value="#4a8cff" title="Pick your cell color" />
         </div>
-        <button id="play">Play</button>
+        <div class="form">
+          <button id="play">Play</button>
+          <button id="watch" class="secondary">👁 Watch Bots</button>
+        </div>
         <p class="hint">
           <kbd>Mouse</kbd> to move &middot; <kbd>Space</kbd> to split &middot; <kbd>W</kbd> to eject mass.
         </p>

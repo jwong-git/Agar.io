@@ -6,6 +6,404 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
 ---
 
+## v0.7.2e — 2026-06-19 (wall-slide flee reflex + Phase 2d prep)
+
+Live play of the Phase 2c brain (E18): hunting works, but fleeing bots run straight away from a
+predator, hit a wall, keep pushing **into** it (wasting their perpendicular speed), stall, and
+get caught — also why lured bots "freeze" in a corner. Two responses, on different layers.
+
+### Added
+- **`server/bot.ts` — wall-slide flee reflex** (deployment-only, like the mother-flee hack,
+  E4): when a cell that can eat us is within range AND the bot is hugging a wall, redirect to
+  run full-speed **along** the wall away from the threat (zero the into-wall velocity
+  component; in a true corner, slide toward open space rather than freeze). Engages only at a
+  wall with a live threat — open-space flee and all hunting stay with the brain. `WALL_SLIDE=0`
+  disables it for A/B testing. Candidate for deletion if a future training pass internalizes it.
+- **`server/bot.wallflee.ts`** — A/B diagnostic (bot pinned to the left wall, predator to its
+  right so "flee" points into the wall). Result: reflex **OFF → 0/8** slide along the wall
+  (pinned at x≈20); **ON → 6/8** slide (x≈85, full-speed parallel). Confirms the fix.
+- **`training/env.py` — evasive prey (Phase 2d, opp2):** a third opponent role that flees at
+  medium range and is only slightly slower than the ego, so a tail-chase can't close it — the
+  ego must **split-lunge** to catch it. Teaches the offensive forward-split the live bots
+  lacked (E18 P3); the smart predator already punishes bad splits, so this trains *controlled*
+  aggression. Needs `N_OPPONENTS ≥ 3`. (Brain re-export pending the Phase 2d run.)
+- **`server/bot.ts` — direction hysteresis (anti-jiggle, E18 P2):** decode the policy by
+  keeping the current heading unless another direction's softmax probability beats it by a
+  margin (`DIR_HYSTERESIS`, default 0.2, env-tunable via `DIR_HYST`). Near-ties no longer flip
+  the heading every re-decide (= the twitch); sharp prey/predator peaks still switch instantly.
+  NOT a reward penalty, so no freeze-collapse risk (unlike the old direction-change penalty,
+  E2). Measured in `server/bot.jiggle.ts`: switch rate **50.6% → ~21%** of decisions with
+  foraging intact (+14–17 mass) and flee/hunt unregressed (6/8, 4/8 at margin 0.25).
+- **`server/bot.jiggle.ts`** — A/B diagnostic counting direction-switches per decision.
+
+### Notes
+- **Confirmed emergent (not a bug):** similar-size bots bump/jostle (eatRatio 1.25 blocks the
+  eat) until one out-grows the other on food and consumes it. Correct agar dynamics — left as-is.
+- **Phase 2d shelved, rolled back to 2c (E22):** the evasive-prey curriculum did NOT teach the
+  offensive split — `server/bot.huntsplit.ts` shows **0/8 split** for both 2c and 2d (even with
+  prey in split-range and no predator). Cause: 2c's predator was trained to *punish* splitting
+  (anti-reckless), which is the direct inverse of the offensive split — the aversion is baked in
+  and warm-starting can't overturn it. `policy.json` re-exported from `ppo_p2c.zip`; `ppo_p2d.zip`
+  kept for record. Offensive split (P3) deferred to a deployment reflex or a context-separated
+  Phase 2e (pending decision).
+- **Added `server/bot.huntsplit.ts`** — offensive-split diagnostic (hunter vs a fleeing,
+  split-only-catchable prey; tracks whether the bot splits and connects). `HS_*` env-tunable.
+
+### Added (offensive-split reflex — E23)
+- **`server/bot.ts` — offensive-split reflex** (deployment-only, the chosen fix for P3 after
+  training failed, E22): split-lunge toward a catchable prey when, and only when, it's safe and
+  pays off — prey within `radiusOf(biggest)+360`, `biggest ≥ 2.5×prey` (so a half-mass split
+  cell can still eat it), and no bigger threat within 650; one split per `SPLIT_ATTACK_COMMIT`
+  (30-tick) window. Gated after flee/wall-slide. `SPLIT_ATTACK=0` disables. A/B (`bot.huntsplit.ts`):
+  fleeing-prey catch **0/8 split → 8/8 split, 2/8 ate → 6–8/8 ate**; bonus: static hunt
+  **3/8 → 7/8**; flee unchanged (7/8 — it aborts near threats), jiggle ~20%. No regressions.
+- **Net result:** all of E18's live complaints addressed — P1 wall-flee (E19), P2 jiggle (E21),
+  P3 offensive split (E23). Live brain stays 2c; the three reflexes layer on top in `bot.ts`.
+
+## v0.7.2d — 2026-06-19 (Phase 2c: teach offense + punish corners/reckless splits)
+
+The E14 brain forages + flees well (verified in 20-min live play) but never **hunts**, flees
+**into corners** (dead ends), and **splits recklessly** (E15). Phase 2c targets all three at
+once via the environment + reward, not a fake potential-penalty. Detail in
+`docs/v0.7-rl-experiment-log.md` (E15, D2, E16). Training-only changes — no `bot.ts`/wire/
+interface change, so the deployed brain just gets re-exported once a Phase 2c run lands.
+
+### Added (`training/env.py`)
+- **Smart predator opponent (`predator_action`, opp0):** targets the **closest** ego cell
+  (so a just-split ego loses a vulnerable piece → punishes reckless splitting) and
+  **split-lunges from 2× range when the prey is pinned to a wall** (a cornered ego can't dodge
+  → corners become lethal). A plain tail-chase never catches a faster small cell, which is
+  exactly why corners/​splits went unpunished before.
+- **Catchable prey opponent (`prey_action`, opp1):** the scripted brain on a short vision
+  leash (350) so it flees late and never splits → a clean, catchable hunting target.
+- **Ego mass randomization:** ~50% of episodes spawn the ego already grown (30–150) so
+  catchable prey exist from step 0. The policy is size-relative, so it generalizes back to the
+  mass-10 deploy start; the other 50% keep the from-scratch forage→grow curve.
+- **Boosted kill reward** (`KILL_REWARD`) + **dense prey-approach shaping** (`NEARPREY_*`,
+  gated on the KILL personality so only hunters chase) — mirrors the food shaping that made
+  foraging work; same policy-invariant `gamma*phi'-phi` form (no loophole).
+- Opponent masses are now **relative to the ego** (opp0 1.5–3×, opp1 0.3–0.7×) so the
+  predator/prey roles hold even when the ego spawns grown.
+- `server/bot.hunt.ts`: new **hunt diagnostic** (offense counterpart to `bot.flee.ts`) —
+  grown HUNTER-personality bots vs. their own static prey, food cleared; `HUNT_STEPS` /
+  `HUNT_START` / `HUNT_MASS` env-overridable. `BotController.setPersonality()` test hook.
+
+### Changed
+- `server/policy.json`: **re-exported from the 3M-step Phase 2c brain** (`models/ppo_p2c.zip`).
+  Hunting went from categorically absent (E14: 0/8 eat, all bots *flee* a smaller prey) to a
+  **~50% kill rate** on the static-prey test, with flee preserved (`bot.flee.ts` 7/8→6/8, still
+  PASS) and training metrics up (`ep_rew 0.55→2.8`, `ep_len 170→279`). E14 saved as
+  `server/policy.e14-backup.json` for instant rollback. Detail: E17 in the experiment log.
+  *(Live server loads policy.json at BOOT — restart `npm run dev` to pick up the new brain.)*
+
+### Known issues
+- **Wall-drift:** ~half the hunt-test bots ignore the prey and drive to a wall/corner. Same
+  bias as E15's corner-fleeing; next diagnosis target.
+
+## v0.7.2c — 2026-06-18 (Phase 2b extended: 3M steps, no early-stop)
+
+Extended Phase 2b — the partial flee at 573k was premature early-stop, not a plateau.
+Detail in `docs/v0.7-rl-experiment-log.md` (E14). **Best brain to date.**
+
+### Changed
+- `server/policy.json`: re-exported from the 3M-step continuation (warm-started from the
+  573k Phase 2b checkpoint, `--no-early-stop`). Flee 6/8(+158)→**7/8(+183)**, foraging
+  recovered 35.4→**39.2**, training survival ep_len **+47%** (112→~170), ep_rew→0.555.
+
+### Findings (E14)
+- **For lethal/high-variance training phases, disable or loosen early-stop** — the plateau
+  detector tuned for the calm food-only phase fired ~5× too soon under noisy death rewards.
+  The asymmetry curriculum (E12→E14) is now a real flee+forage competitor, not just a forager.
+
+## v0.7.2b — 2026-06-17 (Phase 2b: predator/prey via mass asymmetry)
+
+Phase 2 added opponents but they were all the same size, so nobody could eat anybody
+(eatRatio 1.25) → the hunt/flee rewards never fired and the bot stayed a forager that
+ignored its peers (E12: live bots hugged walls, clumped, never fled). Phase 2b manufactures
+real predator/prey dynamics. Detail in `docs/v0.7-rl-experiment-log.md` (E12 finding, E13).
+
+### Added
+- `training/env.py`: **opponent mass asymmetry** — opponents spawn across a mass spectrum
+  (guaranteed predator + prey spread) instead of all at startMass, so threats/prey exist
+  from t=0 and the kill/death rewards actually fire. Ego still starts at 10 (deploy-matched).
+- `training/env.py`: **`TRAIN_WORLD` env var** — shrinks the in-process sim world for training
+  (2500² vs the 5000² deploy) → ~4× more opponent encounters + ~3× faster sim. Food rescaled
+  to preserve LIVE pellet density (count ∝ area, 1500→375), so foraging/​shaping are unchanged.
+  Training-only; the server reads config.ts unchanged and policy.json's configHash is still
+  taken from on-disk config.generated.json → no version mismatch, no `bot.ts`/interface change.
+
+- `server/bot.flee.ts`: new flee diagnostic (big static predator + brain-bots on a ring;
+  measures outward movement) — smoke/diag can't show flee since they're all equal-size.
+
+### Verified
+- Random-policy ego deaths 0→5/5 episodes (predators now reachable); fps 656→2153.
+- Phase 2b brain: flee 5/8 (+73) → 6/8 (+158), ≈2× stronger, 0 eaten; foraging retained
+  (growth ~35, all grew). PARTIAL: training ep_len never climbed (~125), 2/8 still approached
+  the predator — learned to *prefer* fleeing, not reliably *escape*. Next: looser early-stop
+  or an easier predator-difficulty rung. (policy.json loads at server BOOT — restart to deploy.)
+
+## v0.7.2 — 2026-06-17 (Phase 2: warm-start + opponents)
+
+Curriculum step 2: transferred the Phase 1c forager into a world with opponents so it learns
+hunting/fleeing/contesting. Detail in `docs/v0.7-rl-experiment-log.md` (E10 observation, E11).
+
+### Added
+- `training/train.py`: **`--warm-start <zip>`** flag — resumes PPO weights + optimizer from a
+  prior phase instead of random init (the obs/action interface is identical across phases, so
+  the forager's weights transfer directly). Backed up the 1c brain to `models/ppo_p1c_forager.zip`.
+
+### Changed
+- `server/policy.json`: re-exported from the Phase 2 brain (warm-started, 573k steps,
+  early-stopped). Foraging retained (growth ~38, 0 deaths), jiggle 1.90→1.62 flips/s with a
+  larger benign-wobble share (17%→37%), steering more varied (9→12/16 buckets).
+- `shared/config.ts`: `bots.count` 5→10 — the 5000² map needs more bots for real opponent
+  density (wall-hugging only resolves under interaction pressure; 5 bots almost never meet).
+
+### Findings (E10 / E11)
+- Wall-hugging + aimless splitting are *unpunished artifacts* of a too-flat world, not policy
+  bugs — opponents add the consequence that resolves them, but only with **density** (sparse
+  deploy = little pressure). Warm-start curriculum works: skill retained + smoother steering.
+
+## v0.7.1c-watch — 2026-06-17 (temp: food-only live world for bot observation)
+
+### Changed
+- `shared/config.ts`: zeroed all special-cell spawners (`virus`, `mother`, `speedCell`,
+  `explosive`, `antiAging`, `magnet` → `count: 0`) so the live world is **food + bots only**,
+  matching the bots' food-only training so their raw learned behavior can be observed without
+  the `bot.ts` mother-flee hack triggering. Original counts kept in trailing comments for a
+  one-keystroke revert. **Temporary observation setting — revert before normal play.**
+
+## v0.7.1c — 2026-06-17 (Phase 1c retrain: food-distance reward shaping)
+
+Densified the sparse eat reward with potential-based food-distance shaping. Detail in the
+lab notebook `docs/v0.7-rl-experiment-log.md` (E9). **Best forager so far.**
+
+### Added
+- `training/env.py`: **potential-based food-distance shaping** — `w_mass * NEARFOOD_COEF *
+  (gamma**AR * phi' - phi)`, `phi = -dist_to_nearest_food/1000`, `NEARFOOD_COEF=0.5`.
+  Rewards *closing distance* to the nearest pellet so the bot has a direction to prefer
+  between eats (kills the "move, then jiggle when the patch empties" dither). Potential-based
+  form is policy-invariant — no hover-the-food loophole. Training-only (no `bot.ts` mirror).
+
+### Changed
+- `server/policy.json`: re-exported from the Phase 1c brain (2.03M steps, early-stopped).
+
+### Findings (see experiment log E9)
+- Growth **avg ~20→~37.6**, and the **bimodal stalls eliminated** (min 11.8→26.0, all bots
+  26–43, 0 deaths). best ep_rew 1.43→2.42; trained 3.5× longer before plateau (573k→2.03M).
+- Jiggle magnitude ~flat (1.82→1.90 flips/s) but its *character* shifted to fine aiming
+  wobble (adjacent share 2%→17%); erratic big-jump dither mostly gone. Decisive, not
+  collapsed (9/16 buckets, entropy −1.78).
+- Rejected raising the eat reward (would amplify variance, not teach navigation).
+
+## v0.7.1b — 2026-06-17 (Phase 1b retrain: live food density)
+
+Re-ran the food-only forager with training food matched to the live game. Detail in the
+lab notebook `docs/v0.7-rl-experiment-log.md` (E8 + decision D1).
+
+### Changed
+- `training/env.py`: `food_count` now reads `sim.CONFIG["food"]["count"]` (=1500, the live
+  value) instead of a hardcoded 400 — closes a train/deploy mismatch (training was ~4×
+  sparser than deployment). First mass milestone lowered 50→25 so the high-score bonus
+  actually fires at the bot's real scale.
+- `server/policy.json`: re-exported from the Phase 1b brain (573k steps, early-stopped).
+
+### Findings (see experiment log E8 / D1)
+- Live food density improved every axis: best ep_rew 0.905→1.43, jiggle 2.14→1.82 flips/s,
+  direction concentration 52%→39%, peak growth 26→28; the 25-milestone bonus now fires.
+- Remaining weakness is **growth variance**, not jiggle: same brain yields ~28 (snowballed)
+  or ~12 (stalled) depending on early-game food momentum.
+- **D1 — algorithm decision:** stay on PPO, not evolutionary "spawn-50-keep-top-5" (ES/GA
+  is ~10–100× less sample-efficient; our bottleneck is env-step throughput). `--n-envs 8`
+  is one shared brain across 8 worlds, not a population. Population idea parked as PBT
+  (hyperparam tuning) / self-play (Phase 2 opponents) layered ON PPO.
+
+## v0.7.1 — 2026-06-15 (bot retrain: curriculum + jiggle investigation)
+
+Rebuilding the brain properly. Full plan in `docs/v0.7-rl-bots-plan.md` (§v0.7.1); every
+experiment + finding is logged in `docs/v0.7-rl-experiment-log.md` (the "lab notebook").
+
+### Changed
+- `training/env.py`: **curriculum knob** `N_OPPONENTS` env var (Phase 1 = 0 → food-only
+  forager; Phase 2 = >0 → add sparring partners, warm-started). **High-score milestone
+  reward** — one-time bonus per mass tier reached (50/100/200/400/800), scaled by `w_mass`,
+  kept modest to avoid PPO variance blow-up. `ACTION_REPEAT` 3→6.
+- `server/bot.ts`: `ACTION_REPEAT` 3→6 (mirror); sticky mother-flee (commit + arc).
+- `server/bot.diag.ts`: added a **jiggle metric** (direction changes/bot/s + adjacency).
+
+### Findings (see experiment log for detail)
+- A direction-change **penalty collapsed** the policy (one fixed direction → corner) — never
+  reward-penalize action change.
+- The "everywhere" jiggle is an **undertrained/unstable policy**, not a discrete-action
+  granularity problem (96% of flips are large jumps). Frame-skip 3→6 is **cosmetic** (6.8→4.0
+  flips/s but the *proportion* of decisions changing rose) → the real lever is **more training**.
+  Continuous action parked.
+
+## v0.7 — 2026-06-15 (Phase 3 — first trained brain in the live game)
+
+Goal: the "wow" — watch the learned policy drive opponents in the actual game. The
+training pipeline ran end-to-end for the first time and `server/bot.ts` (step 5) loads
+the result into the live server.
+
+### Added
+- **`server/bot.ts`** — `BotController` that loads + version-checks `server/policy.json`,
+  reproduces `training/obs.py`'s 74-dim observation + `MultiDiscrete([16,2])` action in
+  pure TS (the second drift surface, after world.ts↔sim.py), runs the MLP forward pass
+  (no torch on the server), and falls back to `scripted-bot.ts` when the brain is
+  missing/incompatible. Two-hash safeguard: HARD interface check (field-by-field vs the
+  encoder constants) refuses an incompatible brain; SOFT config check (vs
+  `training/config.generated.json`) only warns.
+- **`CONFIG.bots.count`** (default 5) + `BOT_COUNT` env override — how many AI opponents
+  spawn at boot. Bots are socket-less `World` players, so `sendSnapshots` skips them
+  automatically; they appear in the human's AOI + leaderboard.
+- **`server/bot.smoke.ts`** — headless check: 4 brain-driven bots over 1500 steps. Result:
+  **4/4 grew** (10 → up to ~55 mass), 0 deaths. Confirms the policy eats/survives.
+- **`training/train.py`**: wrap each env in SB3 `Monitor` so `rollout/ep_rew_mean` +
+  `ep_len_mean` are logged (without it the first 2M run was blind on actual performance).
+- **`training/requirements.txt`**: add `tqdm` + `rich` (SB3 `progress_bar=True` needs them).
+
+### Changed
+- **`server/index.ts`**: instantiate `BotController`, spawn bots at boot, call
+  `botController.act()` before `world.step()` and `respawnDead()` after.
+
+### Fixed
+- **`training/export.py`**: read/write `config.generated.json` + `policy.json` with
+  explicit `encoding="utf-8"` — the default Windows codepage (cp950) choked on the
+  em-dash in the JSON and crashed the export at the end of training.
+
+### Notes
+- First 2M-step PPO run (~6.5 min on the 9800X3D, ~5200 fps): `ep_len_mean` ~280 → ~970
+  and `ep_rew_mean` crossed from −0.30 to ~+0.10 early, then plateaued/oscillated around
+  0. So the brain learned **basic** food-seeking + survival but is not yet competitive —
+  a longer run + reward/entropy tuning is the next lever. Good enough to *watch*.
+
+### Changed (brain tuning, same day — 3 iterations)
+- Reward shaping in `env.py`: mass reward ×5 (0.01→0.05), survival halved (0.001→0.0005),
+  `w_mass` personality floored to [0.3,1] (mirrored in `bot.ts`) so no bot is indifferent
+  to growth. Fixed slow/lazy growth.
+- **Anti-jiggle via frame-skip**, not a penalty. A per-tick direction-change *penalty*
+  (tried first) collapsed the policy: it learned one constant direction to dodge the
+  penalty and all bots drove into a corner. Replaced with `ACTION_REPEAT=3` (one decision
+  held for 3 sim ticks) in `env.py`, mirrored in `bot.ts` (re-decide every 3rd tick) —
+  smooth motion with no freeze incentive. This is a THIRD py↔ts drift surface.
+- `ent_coef`: 0.01 (jiggled) → 0.003 (collapsed) → **0.006** (decisive + exploring).
+- Result (3M steps, frame-skip): `ep_rew_mean` climbed −0.48→+0.13 **still rising at 3M**
+  (no plateau), entropy −3.37→−2.33 (decisive, not collapsed). Diagnostic `bot.diag.ts`:
+  14/16 direction buckets used, no corner-collapse. Growth still modest (undertrained —
+  curve was rising) and bots die blind to mothers/viruses (out of v0.7.0 obs scope).
+- Added `server/bot.diag.ts` (collapse/steering diagnostic).
+- **Spectator "god view" + sim fast-forward** (dev tool to watch bots without playing). New
+  `ClientMessage`s `spectate` / `setSpeed`; `state` now carries `simSpeed`. Server tracks a
+  `spectators` set, feeds them a whole-world snapshot each tick (snapshot builder extracted
+  to a shared `build(aoi)` helper), and `setSimSpeed` reschedules the tick timer (1–10×, also
+  seedable via `SIM_SPEED` env). Virtual clock still advances a fixed dt/step, so only
+  wall-clock pacing changes — game logic is identical. Client: **Watch Bots** button →
+  cell-less spectate; god-view camera auto-frames all cells (smoothed) with mouse-wheel zoom;
+  a bottom bar with 1×/2×/4×/8× speed buttons + Exit. Verified end-to-end over a real WS
+  connection. Wired through every layer per the project rule (protocol → server → network.ts
+  → main.ts → index.html).
+- **Sticky mother avoidance** replacing the binary flee: a bot oscillated on the avoidance
+  boundary (policy pulls toward the mother's bonus food, flee pushes out → jiggle). Now a
+  triggered flee COMMITS for `MOTHER_FLEE_COMMIT` ticks on a tangential arc (`MOTHER_FLEE_ARC`)
+  so the bot clears the area decisively instead of vibrating.
+- **Mother-avoidance safety net** in `bot.ts` (`updateMotherFlee`): the v0.7.0 obs is blind
+  to mothers, so bots drove into them chasing the bonus food they spawn and got eaten (a
+  mother eats any cell below ~0.8× its effective mass). A deployment-only rule (NOT trained)
+  steers a vulnerable bot directly away from a nearby dangerous mother, overriding the
+  policy. Dropped smoke-test deaths from 8 → 0 in 50s. Pure scaffolding until mothers enter
+  the observation (v0.7.1 retrain). Bots large enough to *pop* on a mother are left to the
+  policy. `MOTHER_AVOID_BUFFER` tunes the clearance.
+
+---
+
+## v0.7 — 2026-06-08 (Phase 2 — training pipeline: sim + env + PPO, parity-verified)
+
+Goal: everything needed to start training, with the anti-drift guard proven. The TS
+side + Python sim + parity test are fully verified here; the SB3 training scripts are
+written and syntax-clean but await a Python 3.11/3.12 venv with deps to run end-to-end.
+
+### Added
+- **`server/scripted-bot.ts`** — rule-based bot (flee > pop-dodge > attack > eat >
+  wander), reads `World` + `CONFIG`. Runtime fallback when `policy.json` is missing/
+  invalid; a Python twin in `env.py` is the training bootstrap opponent. Smoke test
+  (`server/scripted-bot.smoke.ts`): bot grows 10 → 73 mass by seeking food. **NOT** the
+  shipped AI.
+- **`training/sim.py`** — pure-Python (stdlib only) port of `world.ts`'s v0.7.0 core:
+  move, walls, eat food, eat opponents, split, merge, decay. Mirrors `world.ts` order +
+  formulas so they stay in sync. Viruses/mothers/eject/powerups intentionally absent.
+- **`server/world.golden.ts`** + **`training/tests/test_parity.py`** — the golden test.
+  Dumps a fixed food-free trajectory from the REAL `world.ts`, replays identical state +
+  inputs through `sim.py`, asserts cells match. **PASS: 450/450 steps identical** (move/
+  split/merge/repel/eat-opponent/decay/walls) + a food-eat micro-check. This is the gate
+  that proves the bot trains on the same physics it plays.
+- **`training/obs.py`** — versioned obs/action contract (the "interface hash"). 74-dim
+  egocentric vector: self(6) + polar food/smaller/bigger(16 each) + reserved zero virus/
+  mother channels(8 each) + personality(4). Action `MultiDiscrete([16, 2])` (direction,
+  split). Reserved channels mean enabling viruses/mothers later is a SOFT change.
+- **`training/env.py`** — Gymnasium env: one learner vs scripted opponents, per-episode
+  personality vector fed into obs and weighting the reward (Δmass / kill / death /
+  survive) → one shared brain, many behaviors.
+- **`training/train.py`** — SB3 PPO, `SubprocVecEnv`, CPU, `--n-envs` (default 8),
+  `torch.set_num_threads(1)` + `OMP_NUM_THREADS=1` to avoid BLAS oversubscription.
+- **`training/export.py`** — trained PPO MLP → `server/policy.json` as plain matrices +
+  `interfaceHash` + `configHash` (the two-tier version safeguard). `bot.ts` will run this
+  forward pass in TS (no torch needed) — that wiring is the remaining step 5.
+
+### Notes
+- Python pipeline is UNVERIFIED end-to-end (deps not installed; local Python is 3.14,
+  which torch/SB3 may not support yet — recommend a 3.11/3.12 venv). First `python
+  train.py --steps 5000 --n-envs 2` smoke run is where runtime issues get shaken out.
+
+---
+
+## v0.7 — 2026-06-07 (Phase 1 — headless deterministic World + training scaffold)
+
+Goal: extract the game logic into a graphics-free, network-free, **seeded
+deterministic** engine — the keystone everything else in v0.7 hangs off (the trainer
+will wrap the same logic in Python). No gameplay change; the live game behaves as before.
+
+### Added
+- **`server/world.ts`** — all physics/game logic as a `World` class. Three trainable
+  properties vs the old `index.ts`: (1) state is **owned by the instance** (no module
+  globals → many worlds per process for parallel rollouts), (2) randomness comes from a
+  **seeded PRNG** (mulberry32) not `Math.random()`, (3) time is a **virtual clock**
+  (`this.now`, advanced by `step()`) not `Date.now()`. `step()` returns `events[]`
+  (deaths) instead of touching sockets.
+- **`server/world.determinism.ts`** — sanity harness: same seed + same scripted inputs
+  → identical trajectory; different seed → different. Doubles as the TS-side anchor for
+  the future Python golden test. Run: `npx tsx server/world.determinism.ts`. (PASS.)
+- **`training/`** scaffold — `export-config.ts` (emits `config.generated.json` +
+  `configHash` from `shared/config.ts`, the single source of truth), `requirements.txt`
+  (CPU torch + SB3 + gymnasium), `README.md` (the anti-drift contract + two-hash
+  safeguard + v0.7.0 scope), `tests/` (golden-test placeholder), `.gitignore`.
+
+### Changed
+- **`server/index.ts`** is now a thin **network wrapper** around `World`: serves
+  client + WS, maps sockets↔player ids, turns client messages into `World` input, and
+  each tick steps the world, delivers death events to sockets, builds the leaderboard,
+  and builds per-viewer AOI snapshots from `World` state. It computes **no** authoritative
+  game state. Wire format unchanged (`shared/protocol.ts` untouched). `sendSnapshots`
+  now skips world players with no socket (forward-compat for bots).
+
+### Notes
+- Behavior-neutral cleanup folded in: explosive respawn timing now uses the virtual
+  clock like every other timer (was the lone `Date.now()` in `eatExplosives`).
+- Scope locked for v0.7.0: bots will ignore the 4 powerups (faster first training run);
+  scripted rule-based bot returns as training scaffolding + runtime fallback (not the
+  shipped AI). See `docs/v0.7-rl-bots-plan.md`.
+
+---
+
+## v0.7 — 2026-05-31 (AI players — planning)
+
+### Added
+- **`docs/v0.7-rl-bots-plan.md`** — agreed design for CPU players via Reinforcement
+  Learning (max 10 bots; PyTorch + Stable-Baselines3; one shared brain conditioned on a
+  personality vector; headless deterministic `World` extraction as the keystone; TS↔Python
+  drift guarded by golden tests). No code yet — planning only.
+
+---
+
 ## v0.6.8 — 2026-05-31 (Server load reduction)
 
 Goal: cut per-tick CPU + allocation so TPS stops collapsing after ~1 min. The

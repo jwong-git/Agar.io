@@ -29,6 +29,11 @@ const disconnectBanner = document.getElementById(
   "disconnectBanner",
 ) as HTMLDivElement;
 const netStatEl = document.getElementById("netstat") as HTMLDivElement;
+const watchButton = document.getElementById("watch") as HTMLButtonElement;
+const spectateBar = document.getElementById("spectateBar") as HTMLDivElement;
+const spectateSpeedLabel = document.getElementById("spectateSpeed") as HTMLSpanElement;
+const hudEl = document.getElementById("hud") as HTMLDivElement;
+const controlsEl = document.getElementById("controls") as HTMLDivElement;
 
 function resize(): void {
   // Cap the drawing buffer at the configured max. CSS keeps the canvas at
@@ -78,6 +83,10 @@ const VIEWPORT_MARGIN = 60;
 let net: Network | null = null;
 let mouse: MouseInput | null = null;
 let lastView: { x: number; y: number; zoom: number } | null = null;
+// spectator "god view": watch the bots without a cell, with a fast-forward control.
+let spectating = false;
+let spectateView: { x: number; y: number; zoom: number } | null = null;
+let spectateZoomMult = 1; // mouse-wheel zoom on top of the auto-fit framing
 let lastInputSent = 0;
 let prevCells: CellSnapshot[] = [];
 const deathFades: DeathFade[] = [];
@@ -157,6 +166,79 @@ function startGame(): void {
   requestAnimationFrame(frame);
 }
 
+// ---- spectator god view ------------------------------------------------------
+if (watchButton) watchButton.onclick = () => startSpectate();
+
+function startSpectate(): void {
+  startScreen.style.display = "none";
+  spectating = true;
+  hudEl.style.display = "none";
+  controlsEl.style.display = "none";
+  buffsEl.style.display = "none";
+  spectateBar.style.display = "flex";
+
+  const wsProto = location.protocol === "https:" ? "wss" : "ws";
+  net = new Network(`${wsProto}://${location.host}/ws`, "", undefined, true);
+  net.onDisconnect = () => {
+    deathMessage.textContent = "Disconnected. Refresh the page to reconnect.";
+    deathMessage.style.display = "block";
+    startScreen.classList.add("dead");
+    startScreen.style.display = "flex";
+    spectateBar.style.display = "none";
+  };
+
+  // speed buttons set the server sim-speed; clicking marks the active one.
+  spectateBar.querySelectorAll<HTMLButtonElement>("[data-speed]").forEach((btn) => {
+    btn.onclick = () => net?.setSpeed(Number(btn.dataset.speed));
+  });
+  const exitBtn = document.getElementById("spectateExit") as HTMLButtonElement;
+  if (exitBtn) exitBtn.onclick = () => location.reload();
+
+  // mouse wheel zooms the god view in/out (on top of auto-fit framing)
+  canvas.addEventListener("wheel", (e) => {
+    if (!spectating) return;
+    e.preventDefault();
+    spectateZoomMult *= e.deltaY < 0 ? 1.12 : 1 / 1.12;
+    spectateZoomMult = Math.max(0.4, Math.min(4, spectateZoomMult));
+  }, { passive: false });
+
+  requestAnimationFrame(frame);
+}
+
+// God-view camera: frame ALL cells (the action), smoothed so it doesn't jump, with a
+// wheel-zoom multiplier on top. Falls back to the world center when nothing's alive.
+function computeSpectateView(cells: CellSnapshot[]): { x: number; y: number; zoom: number } {
+  const worldW = net?.worldWidth ?? CONFIG.world.width;
+  const worldH = net?.worldHeight ?? CONFIG.world.height;
+  let target: { x: number; y: number; zoom: number };
+  if (cells.length === 0) {
+    const z = Math.min(canvas.width / worldW, canvas.height / worldH);
+    target = { x: worldW / 2, y: worldH / 2, zoom: z * spectateZoomMult };
+  } else {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const c of cells) {
+      const r = radiusOf(c.mass);
+      minX = Math.min(minX, c.x - r);
+      minY = Math.min(minY, c.y - r);
+      maxX = Math.max(maxX, c.x + r);
+      maxY = Math.max(maxY, c.y + r);
+    }
+    const bbW = maxX - minX + 800;
+    const bbH = maxY - minY + 800;
+    let zoom = Math.min(canvas.width / bbW, canvas.height / bbH);
+    zoom = Math.max(FIT_MIN_ZOOM, Math.min(CONFIG.maxZoom, zoom)) * spectateZoomMult;
+    target = { x: (minX + maxX) / 2, y: (minY + maxY) / 2, zoom };
+  }
+  if (!spectateView) {
+    spectateView = { ...target };
+  } else {
+    spectateView.x += (target.x - spectateView.x) * 0.08;
+    spectateView.y += (target.y - spectateView.y) * 0.08;
+    spectateView.zoom += (target.zoom - spectateView.zoom) * 0.08;
+  }
+  return { ...spectateView };
+}
+
 // idle demo loop behind the start overlay
 const demoCells = makeDemoCells();
 function demoFrame(): void {
@@ -228,7 +310,7 @@ function frame(): void {
   // when Fly throttles the CPU); `recvHz` = how fast THIS client receives
   // snapshots (server + network). Both ~30 = healthy. Hidden when disconnected
   // (the banner covers that) and between rounds.
-  if (latestSnap && !disconnected) {
+  if (latestSnap && !disconnected && !spectating) {
     const stps = latestSnap.tps;
     const rhz = net.recvHz;
     netStatEl.style.display = "block";
@@ -238,6 +320,9 @@ function frame(): void {
   } else {
     netStatEl.style.display = "none";
   }
+
+  // spectator speed readout reflects the server's actual (clamped) multiplier.
+  if (spectating) spectateSpeedLabel.textContent = `${net.simSpeed}×`;
 
   if (state) {
     // Run client-side prediction on our own cells before anything reads them.
@@ -264,8 +349,9 @@ function frame(): void {
     const myCells = net.myId
       ? state.cells.filter((c) => c.ownerId === net!.myId)
       : [];
-    const view =
-      computeView(myCells, canvas.width, canvas.height) ?? lastView;
+    const view = spectating
+      ? computeSpectateView(state.cells)
+      : computeView(myCells, canvas.width, canvas.height) ?? lastView;
     if (view) lastView = view;
 
     if (view) {
