@@ -319,6 +319,44 @@ def test_mother_food_transient_eat() -> None:
     print("PASS mother food eat: transient pellet removed + spawnedFood decremented; base respawned")
 
 
+def test_mirror_obs_matches_flipped_world() -> None:
+    """mirror_observation(obs of a world) must equal the obs of the PHYSICALLY x-flipped world.
+    This is the correctness guard for the E37 symmetry-augmentation retrain: if the index math
+    is wrong, training on flips corrupts the obs instead of cancelling the left/right bias."""
+    import numpy as np
+    import obs as OBS
+
+    W = sim.CONFIG["world"]["width"]
+    world = sim.World(seed=7)
+    world.add_player("ego")
+    world.spawn_player_cells("ego", x=1500.0, y=2500.0)  # off-center -> asymmetric walls
+    world.cells[-1].mass = 300.0                          # big: sees viruses / can pop a mother
+    world.food.append(sim.Food(200.0, 2400.0))
+    world.food.append(sim.Food(2600.0, 2700.0))
+    world.add_player("opp")
+    world.spawn_player_cells("opp", x=1900.0, y=2550.0)
+    world.cells[-1].mass = 100.0                          # prey (ego can eat it)
+    world.viruses.append(sim.Virus(1200.0, 2000.0))
+    world.mothers.append(sim.Mother(1000.0, 3000.0, consumed_mass=0.0))
+
+    pers = np.array([0.6, 0.5, 0.5, 0.5], dtype=np.float32)
+    obs_a = OBS.build_observation(world, "ego", pers)
+
+    for coll in (world.cells, world.food, world.viruses, world.mothers):
+        for e in coll:
+            e.x = W - e.x                                 # physically mirror the whole world
+    obs_b = OBS.build_observation(world, "ego", pers)
+
+    mirrored = OBS.mirror_observation(obs_a)
+    max_diff = float(np.abs(mirrored - obs_b).max())
+    assert np.allclose(mirrored, obs_b, atol=1e-5), f"mirror mismatch: max diff {max_diff}"
+    assert not np.allclose(obs_a, obs_b), "world flip was a no-op — test isn't exercising the mirror"
+    # action mirror is an involution and swaps right(0)<->left(N/2)
+    assert OBS.mirror_action_dir(0) == OBS.N_DIRS // 2
+    assert OBS.mirror_action_dir(OBS.mirror_action_dir(5)) == 5
+    print("test_mirror_obs_matches_flipped_world OK")
+
+
 if __name__ == "__main__":
     test_trajectory_parity()
     test_food_eat()
@@ -329,4 +367,5 @@ if __name__ == "__main__":
     test_mother_sits_harmless()
     test_mother_food_spawn()
     test_mother_food_transient_eat()
+    test_mirror_obs_matches_flipped_world()
     print("\nALL PARITY CHECKS PASSED")

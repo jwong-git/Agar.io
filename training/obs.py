@@ -61,7 +61,46 @@ _SEG = [
 OBS_DIM = sum(n for _, n in _SEG)
 ACTION_NVEC = [N_DIRS, 2]
 
+# module-level segment offsets (build_observation recomputes its own; these are for the
+# mirror helpers + tests that need to index a channel without rebuilding the map).
+_OFF = {}
+_acc = 0
+for _name, _n in _SEG:
+    _OFF[_name] = _acc
+    _acc += _n
+
 _W = sim.CONFIG["world"]
+
+
+# ---- symmetry augmentation (training-only; does NOT change the obs contract/hash) --------
+# A horizontal world-flip (x -> -x) that lets us train on random mirror images so the policy
+# cannot settle into a spurious left/right heading bias (E37 leftward drift). mirror is an
+# involution; env.py flips the obs the policy sees and un-flips the action it returns, leaving
+# sim.World untouched. Direction-bucket math is verified against a physically-mirrored world
+# in tests/test_parity.py::test_mirror_obs_matches_flipped_world.
+def mirror_action_dir(dir_idx: int) -> int:
+    """Left-right mirror of an action movement bucket: dir=0 (right) <-> N_DIRS/2 (left)."""
+    return (N_DIRS // 2 - int(dir_idx)) % N_DIRS
+
+
+def mirror_observation(obs):
+    """Horizontally-mirrored copy of an observation (as if x -> -x everywhere)."""
+    m = obs.copy()
+    m[2], m[3] = obs[3], obs[2]  # swap left/right wall distances; top/bottom/self unchanged
+    # bucket d reflects across the y-axis to (OBS_DIRS//2 - 1 - d) mod OBS_DIRS. The -1 is not a
+    # typo: with the _polar_add convention ang = atan2(dy,dx)+pi, the vertical axis lands so that
+    # e.g. d4 (upper-right) -> d7 (upper-left), d1 -> d2. Verified in test_mirror_obs.
+    k = OBS_DIRS // 2 - 1
+    for name, n in _SEG:
+        if name in ("self", "personality"):
+            continue
+        base = _OFF[name]
+        for r in range(n // OBS_DIRS):  # 2 rings for the 16-wide channels, 1 for reserved
+            rb = base + r * OBS_DIRS
+            src = [obs[rb + d] for d in range(OBS_DIRS)]
+            for d in range(OBS_DIRS):
+                m[rb + d] = src[(k - d) % OBS_DIRS]
+    return m
 
 
 def interface_hash() -> str:

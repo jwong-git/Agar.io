@@ -473,10 +473,20 @@ class AgarEnv(gym.Env):
         self._prev_mass = self._ego_mass()
         self._prev_food_phi = -self._nearest_food_dist() / NEARFOOD_SCALE
         self._prev_prey_phi = -self._nearest_prey_dist() / NEARPREY_SCALE
-        return OBS.build_observation(self.world, self.ego_id, self._personality), {}
+        # E37 symmetry augmentation: with prob 0.5 the policy sees this episode horizontally
+        # mirrored (obs flipped, its action un-flipped before it hits the world). Training on both
+        # orientations removes the reward incentive for any spurious left/right heading bias — the
+        # cause of the E37 leftward drift. sim.World itself is never mirrored.
+        self._flip = bool(self.np_random.random() < 0.5)
+        obs = OBS.build_observation(self.world, self.ego_id, self._personality)
+        return (OBS.mirror_observation(obs) if self._flip else obs), {}
 
     def step(self, action):
         w = self.world
+        # E37 augmentation: the policy chose this action in the mirrored frame — un-mirror the
+        # movement bucket before it drives the (unmirrored) world. split flag is orientation-free.
+        if self._flip:
+            action = np.array([OBS.mirror_action_dir(int(action[0])), int(action[1])])
         wm, wk, wd, ws = self._personality
         reward = 0.0
         total_kills = 0
@@ -555,6 +565,8 @@ class AgarEnv(gym.Env):
         terminated = bool(ego_died)
         truncated = self._steps >= self.cfg.max_steps
         obs = OBS.build_observation(w, self.ego_id, self._personality)
+        if self._flip:
+            obs = OBS.mirror_observation(obs)
         info = {"ego_mass": new_mass, "kills": kills}
         return obs, float(reward), terminated, truncated, info
 

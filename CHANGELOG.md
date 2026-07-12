@@ -6,6 +6,38 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
 ---
 
+## v0.8.0l — 2026-07-12 (Phase 3: symmetry augmentation added; MOTHER CELL removed from play)
+
+Two outcomes: (1) a reusable fix for the E37 directional-drift bug — horizontal-flip data
+augmentation — landed and works; (2) after live testing every mother-capable option, the **mother
+cell is removed from the game** (disabled/dormant) because none produced acceptable bot behavior.
+Detail in experiment log E38.
+
+### Added (keeper — general training infrastructure)
+- **`obs.py` — `mirror_observation()` + `mirror_action_dir()`**: horizontal (x→−x) flip of an obs /
+  action. Polar-bucket mirror is `d → (OBS_DIRS//2 − 1 − d) mod OBS_DIRS` under the `atan2+π`
+  convention (the `−1` is load-bearing). Training-only; does NOT change the obs contract/hash.
+- **`env.py` — per-episode 50% symmetry augmentation**: the policy sees a mirrored world (obs flipped
+  in, action un-flipped out); `sim.World` untouched. Cancels the reward incentive for any spurious
+  left/right heading bias (root cause of E37). Active for ALL future training, not just mothers.
+- **`tests/test_parity.py::test_mirror_obs_matches_flipped_world`**: asserts `mirror(obs)` equals the
+  obs of a physically x-flipped world (caught an off-by-one in the first mirror formula). 10/10 pass.
+
+### Changed
+- **`shared/config.ts` — `mother.count` stays 0 (mothers removed from play).** The mother entity code
+  (world.ts/protocol/render) + training code (sim/env/obs) are left DORMANT, not deleted — the
+  mechanic works; only the bot AI around it was unacceptable, so it's revisitable later.
+- **`server/policy.json` stays `ppo_p3b_virus`** (centered, lively foraging). configHash `98adc…`.
+
+### Notes
+- Augmentation result (`ppo_p3h_mother`, warm-start p3b, 2M, flips on): drift FIXED — forage mean-x
+  ~950 (p3d) → ~2900 (centered); TS wall-huggers 56%-left → 23% (≈chance). But it still taxed open
+  foraging (small bots FROZE at walls, 83% at-a-wall vs p3b 63%) — user-rejected live.
+- A deployment lure-mask (hide mother bait from vulnerable bots) removed the flee-hack jiggle but only
+  by making bots blind to the lure — not learned navigation; also user-rejected. Reverted.
+- **Conclusion:** learned mother behavior and lively foraging conflict in this setup (6 retrains);
+  every fix traded one for the other. Mother cell pulled from play. `ppo_p3d/e/f/g/h` shelved.
+
 ## v0.8.0k — 2026-07-12 (Phase 3: leftward-drift bug found; reverted to ppo_p3b_virus)
 
 Live spectate revealed all bots drift LEFT into the wall and ignore food — a bug every prior

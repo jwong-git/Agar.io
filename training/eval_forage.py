@@ -10,6 +10,9 @@ import obs as OBS
 
 model = PPO.load(sys.argv[1] if len(sys.argv) > 1 else "models/ppo_p3d_mother.zip", device="cpu")
 W = sim.CONFIG["world"]["width"]
+import os
+DET = os.environ.get("DET", "1") == "1"  # DET=0 -> stochastic sampling (like training)
+print(f"[{'ARGMAX/deterministic' if DET else 'SAMPLED/stochastic'}]")
 
 for seed in (777, 1, 42, 2024, 9999):
     world = sim.World(seed)
@@ -29,7 +32,7 @@ for seed in (777, 1, 42, 2024, 9999):
         if step % ACTION_REPEAT == 0:
             for pid in ids:
                 o = OBS.build_observation(world, pid, pers[pid])
-                a, _ = model.predict(o, deterministic=True)
+                a, _ = model.predict(o, deterministic=DET)
                 held[pid] = int(a[0])
         for pid in ids:
             summ = OBS._ego_summary(world, pid)

@@ -64,9 +64,9 @@ export const CONFIG = {
   },
 
   mother: {
-    count: 0, // OFF: deployed brain is ppo_p3b_virus (no mother training); the mother-capable
-    //           checkpoints (p3d/e/f) all drift left (E37). Re-enable only after a centered
-    //           mother retrain, or accept the E4 flee-hack for avoidance (no learned safe-pop).
+    count: 0, // REMOVED from play: no bot policy could handle mothers acceptably — learned
+    //           training degraded foraging (drift/freeze), and the deployment hacks only faked
+    //           avoidance by hiding the lure. Mothers are disabled; deployed brain is ppo_p3b_virus.
     mass: 300,
     // cells with mass >= popThreshold × (effectiveMass / mass) pop on the mother
     // (virus-style), obtaining its FULL effective mass (300 + consumedMass). this
