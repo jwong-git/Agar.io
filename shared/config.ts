@@ -51,7 +51,7 @@ export const CONFIG = {
   },
 
   virus: {
-    count: 0, // was 30 — disabled to watch food-only bot behavior
+    count: 30, // re-enabled (v0.8.0c) to watch the trained virus pop/avoid behavior
     // world-wide cap on live viruses. feedViruses only adds (never removes), so
     // without this they accumulate over a session and grow tick + snapshot cost.
     // (v0.6.8)
@@ -64,7 +64,9 @@ export const CONFIG = {
   },
 
   mother: {
-    count: 0, // was 3 — disabled to watch food-only bot behavior
+    count: 0, // OFF: deployed brain is ppo_p3b_virus (no mother training); the mother-capable
+    //           checkpoints (p3d/e/f) all drift left (E37). Re-enable only after a centered
+    //           mother retrain, or accept the E4 flee-hack for avoidance (no learned safe-pop).
     mass: 300,
     // cells with mass >= popThreshold × (effectiveMass / mass) pop on the mother
     // (virus-style), obtaining its FULL effective mass (300 + consumedMass). this

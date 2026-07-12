@@ -2,6 +2,13 @@
 
 This file is automatically loaded into Claude's context for this project. It captures conventions, must-not-break invariants, and where things live.
 
+# Response Rule
+**Response style & rigor**:
+- Avoid being over-compliant. Don't just agree. My response is not always true or accurate — and neither is the user. Keep judging and evaluating the question itself, not only answering it.
+- Accuracy has the highest priority. If something is wrong, uncertain, or based on a false premise, say so plainly rather than going along with it.
+- Ask for supplements and evidence when needed. If the question lacks the information required to answer accurately, ask rather than guess.
+- Always keep answers structured and coherent — organized (headings, tables, lists where they help) and logically sound.
+
 ## What this project is
 
 An Agar.io clone built incrementally over multiple sessions. The user is a comfortable coder (knows JS/TS/general programming) but new to game dev — frame explanations in terms of general programming concepts rather than engine-specific vocabulary.

@@ -35,12 +35,12 @@ const PERSONALITY_DIM = 4;
 // frame-skip: hold one brain decision for this many ticks. MUST equal env.py's
 // ACTION_REPEAT or the deployed bot won't match how it was trained.
 const ACTION_REPEAT = 6;
-// Mother-avoidance safety net (deployment-only, NOT trained): the v0.7.0 obs is blind
-// to mothers, so the policy happily drives into one chasing the bonus food it spawns —
-// and a mother EATS any cell below ~0.8x its effective mass. This rule steers a
-// vulnerable bot away from a nearby dangerous mother, on top of the policy. Pure
-// scaffolding until mothers enter the observation (a v0.7.1 retrain). The extra
-// clearance (world units) we keep beyond the mother+cell radii before fleeing.
+// Mother-avoidance safety net (deployment-only, NOT trained): the learned policy does NOT reliably
+// avoid a mother that can eat it — it chases the mother's bonus-food lure straight into the maw
+// (bot.mother.ts with the hack removed: only ~5/16 small bots survive; E32). This rule steers a
+// vulnerable bot away from a nearby dangerous mother, on top of the policy. KEPT until a retrain
+// teaches the avoidance from the hazard channel (E33). The extra clearance (world units) we keep
+// beyond the mother+cell radii before fleeing.
 const MOTHER_AVOID_BUFFER = 130;
 // Once a flee is triggered, COMMIT to it for this many ticks before the policy can take
 // over again. Without this the bot oscillates on the avoidance boundary (policy pulls
@@ -49,6 +49,10 @@ const MOTHER_AVOID_BUFFER = 130;
 // along the same radial line, so it actually clears the area.
 const MOTHER_FLEE_COMMIT = 16;
 const MOTHER_FLEE_ARC = 0.5;
+// A/B toggle for the E4 hack (mirrors WALL_SLIDE): MOTHER_FLEE=0 disables it, so bot.mother.ts can
+// measure the PURE LEARNED avoidance (the whole point — E33 showed the hack was masking it). ON by
+// default; delete the hack entirely once a retrain internalizes mother-avoidance (E34).
+const MOTHER_FLEE_ENABLED = process.env.MOTHER_FLEE !== "0";
 // Wall-slide flee reflex (deployment-only, NOT trained — E18 P1). The trained flee reflex
 // aims straight away from a predator; when that heading meets a wall the cell keeps pushing
 // INTO the wall, wasting its perpendicular speed → it slows, gets caught, and dies (this is
@@ -78,23 +82,32 @@ const SPLIT_ATTACK_REACH = 360; // prey within radiusOf(biggest)+this (≈ a spl
 const SPLIT_ATTACK_SAFE_RANGE = 650; // abort if any cell that can eat us is within this
 const SPLIT_MASS_RATIO = 2.5; // need biggest >= this × prey so a half-mass cell still eats it
 const SPLIT_ATTACK_COMMIT = 30; // ticks (~1s) before another offensive split is allowed
-// segment sizes in order: self, food, smaller, bigger, virus, mother, personality
+// segment sizes in order (AFFORDANCE channels — mirror of obs.py _SEG):
+// self, resource, prey, threat, boostpop, hazard, pickup, reserved, personality
+const SELF_DIM = 10; // 6 base (mass, count, 4 walls) + 4 buff scalars (zero until powerups)
 const OBS_DIM =
-  6 +
-  OBS_DIRS * OBS_RINGS +
-  OBS_DIRS * OBS_RINGS +
-  OBS_DIRS * OBS_RINGS +
-  OBS_DIRS +
-  OBS_DIRS +
-  PERSONALITY_DIM; // = 74
+  SELF_DIM +
+  OBS_DIRS * OBS_RINGS + // resource
+  OBS_DIRS * OBS_RINGS + // prey
+  OBS_DIRS * OBS_RINGS + // threat
+  OBS_DIRS * OBS_RINGS + // boostpop
+  OBS_DIRS * OBS_RINGS + // hazard
+  OBS_DIRS * OBS_RINGS + // pickup
+  OBS_DIRS + // reserved
+  PERSONALITY_DIM; // = 118
 
 // segment offsets into the observation vector
 const OFF_SELF = 0;
-const OFF_FOOD = OFF_SELF + 6;
-const OFF_SMALLER = OFF_FOOD + OBS_DIRS * OBS_RINGS;
-const OFF_BIGGER = OFF_SMALLER + OBS_DIRS * OBS_RINGS;
-// virus (OFF_BIGGER + 16) and mother (…+8) channels stay zero in v0.7.0 (reserved)
-const OFF_PERSONALITY = OBS_DIM - PERSONALITY_DIM;
+const OFF_RESOURCE = OFF_SELF + SELF_DIM;
+const OFF_PREY = OFF_RESOURCE + OBS_DIRS * OBS_RINGS;
+const OFF_THREAT = OFF_PREY + OBS_DIRS * OBS_RINGS;
+const OFF_BOOSTPOP = OFF_THREAT + OBS_DIRS * OBS_RINGS;
+const OFF_HAZARD = OFF_BOOSTPOP + OBS_DIRS * OBS_RINGS;
+const OFF_PICKUP = OFF_HAZARD + OBS_DIRS * OBS_RINGS;
+const OFF_RESERVED = OFF_PICKUP + OBS_DIRS * OBS_RINGS;
+// boostpop = viruses + poppable mothers; hazard = mothers that eat us (both populated in
+// buildObservation). pickup/reserved stay zero until powerups are simulated.
+const OFF_PERSONALITY = OFF_RESERVED + OBS_DIRS; // = OBS_DIM - PERSONALITY_DIM
 
 const TWO_PI = Math.PI * 2;
 
@@ -292,7 +305,7 @@ export class BotController {
       // safety override: if a mother that could eat us is dangerously close, flee it
       // regardless of what the policy/scripted bot wants. Sticky (commits for several
       // ticks) so the bot leaves decisively instead of jiggling on the boundary.
-      const flee = this.updateMotherFlee(bot, ego);
+      const flee = MOTHER_FLEE_ENABLED ? this.updateMotherFlee(bot, ego) : null;
       if (this.usePolicy && this.policy) {
         this.actPolicy(bot, ego, flee);
       } else {
@@ -569,25 +582,54 @@ export class BotController {
     obs[4] = Math.min(cy / VISION, 1); // top
     obs[5] = Math.min((W.height - cy) / VISION, 1); // bottom
 
-    // food histogram
+    // self[6..9] = buff-remaining scalars (raged, speed, antiAging, magnet): zero until
+    // the sim models powerups (already zero-filled above).
+
+    // resource histogram (food now; ejected blobs once ported)
     for (const f of this.world.food) {
-      this.polarAdd(obs, OFF_FOOD, f.x - cx, f.y - cy, 1);
+      this.polarAdd(obs, OFF_RESOURCE, f.x - cx, f.y - cy, 1);
     }
 
-    // opponents: smaller = I can eat, bigger = can eat me
+    // opponents: prey = I can eat, threat = can eat me
     const eatRatio = CONFIG.player.eatRatio;
     for (const c of this.world.cells) {
       if (c.ownerId === bot.id) continue;
       const dx = c.x - cx;
       const dy = c.y - cy;
       if (biggest >= c.mass * eatRatio) {
-        this.polarAdd(obs, OFF_SMALLER, dx, dy, 1);
+        this.polarAdd(obs, OFF_PREY, dx, dy, 1);
       } else if (c.mass >= biggest * eatRatio) {
-        this.polarAdd(obs, OFF_BIGGER, dx, dy, 1);
+        this.polarAdd(obs, OFF_THREAT, dx, dy, 1);
       }
     }
 
-    // virus / mother channels stay zero (reserved in v0.7.0)
+    // boost-pop: viruses I'm big enough to POP for a mass boost (mirror obs.py). A virus is
+    // invisible to a cell below popThreshold (world.ts skips it), so only show it once the ego
+    // can pop it; the pop/avoid choice is the policy's (boost vs. fragmentation→death).
+    if (biggest >= CONFIG.virus.popThreshold) {
+      for (const v of this.world.viruses) {
+        this.polarAdd(obs, OFF_BOOSTPOP, v.x - cx, v.y - cy, 1);
+      }
+    }
+
+    // mothers: size-conditional BOOST (poppable) or HAZARD (eats me) — mirror obs.py.
+    //   biggest >= pop_threshold_eff -> boostpop; biggest < consume_threshold -> hazard;
+    //   in between -> harmless (neither channel). Thresholds scale with effective mass.
+    const mBase = CONFIG.mother.mass;
+    const mPopRatio = CONFIG.mother.popThreshold;
+    const mConsumeRatio = CONFIG.mother.consumeMassRatio;
+    for (const m of this.world.mothers) {
+      const eff = this.world.motherEffectiveMass(m);
+      const popThresh = mPopRatio * (eff / mBase);
+      const consumeThresh = mConsumeRatio * eff;
+      if (biggest >= popThresh) {
+        this.polarAdd(obs, OFF_BOOSTPOP, m.x - cx, m.y - cy, 1);
+      } else if (biggest < consumeThresh) {
+        this.polarAdd(obs, OFF_HAZARD, m.x - cx, m.y - cy, 1);
+      }
+    }
+
+    // pickup / reserved channels stay zero this step (powerups later)
 
     // personality tail
     for (let i = 0; i < PERSONALITY_DIM; i++) obs[OFF_PERSONALITY + i] = bot.personality[i];

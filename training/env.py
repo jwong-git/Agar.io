@@ -121,6 +121,37 @@ class TrainConfig:
                   if TRAIN_WORLD > 0 else _LIVE_FOOD)
     max_steps = 334         # env steps; x ACTION_REPEAT(6) ~= 2000 sim ticks (~66s)
     opponent_vision = 900.0
+    # Phase 3: viruses in the training arena. Deploy `virus.count` is temporarily 0 (food-only
+    # observation), so we inject them here via TRAIN_VIRUS. Default 12 is an absolute count
+    # (not density-scaled) — pick it together with TRAIN_WORLD at launch so a GROWN bot (only a
+    # cell >= virus.popThreshold=133 interacts with a virus) meets them often enough to learn
+    # the pop/avoid decision. 0 disables (reduces to the food/opponent baseline).
+    virus_count = int(os.environ.get("TRAIN_VIRUS", "12"))
+    # Phase 3 (mother): same idea as TRAIN_VIRUS — deploy `mother.count` is 0 while the obs is
+    # being built up, so inject mothers here via TRAIN_MOTHER. Defaults to 0 so a bare run keeps
+    # the virus scenario reproducible; the mother phase sets it explicitly (recommend ~6 for a
+    # 2500px world). A mother is only poppable at mass >= 400 (vs a virus's 133), so a GROWN ego
+    # is needed to meet the pop affordance — see the widened safe/grown mass ranges in reset().
+    mother_count = int(os.environ.get("TRAIN_MOTHER", "0"))
+    # Phase 3 context-separation (applies E22's lesson). The predator is normally ALWAYS
+    # present, so a pop — which fragments the ego into vulnerable pieces — is almost always
+    # punished, and the bot would just learn "never pop" instead of the CONDITIONAL "pop when
+    # safe." So in a fraction of episodes (only when viruses + opponents are both on) we spawn
+    # NO opponents and start the ego already in pop-range, giving clean "safe boost" practice.
+    # The empty vs populated threat channel is what lets the policy learn the conditional.
+    safe_episode_prob = float(os.environ.get("SAFE_EP_PROB", "0.35"))
+    # Phase 3 (mother hazard, E34): the mother's food LURE tempts a small ego into the deadly body.
+    # E33 found pure-learned avoidance was only ~5/16 because the OLD training mother had no lure —
+    # so the policy never experienced "lured onto a mother -> eaten." Now the lure is ported
+    # (sim.py), and in a fraction of episodes we spawn a SMALL ego right next to a heavily-baited
+    # mother so that lethal-temptation experience is frequent and the death penalty can teach
+    # avoidance (mirrors the engineered dangerous-pop episodes, E29).
+    # E36 recalibration: the E35 retrain at prob 0.25 with NO opponents over-taught timidity —
+    # avoidance rose (3->11/16) but hunt/forage/safe-pop all regressed, because in those episodes
+    # nothing rewarded APPROACHING anything, so "avoid the lure" generalized to "avoid everything."
+    # Fix: drop the frequency (garnish, not main dish) AND keep opponents + the normal food field
+    # present, so hunt/flee/forage rewards stay live while the mother is just an added lethal lure.
+    hazard_episode_prob = float(os.environ.get("HAZARD_EP_PROB", "0.10"))
     # Phase 2c/2d roles (need N_OPPONENTS >= 3 for all three to exist):
     #   opp0 = PREDATOR      — sees far (hunts the ego, split-lunges, corners it).
     #   opp1 = EASY PREY     — sees little, flees LATE → catchable by plain approach.
@@ -273,6 +304,8 @@ class AgarEnv(gym.Env):
         self._prev_food_phi = 0.0  # potential of nearest-food distance, carried across steps
         self._prev_prey_phi = 0.0  # potential of nearest-prey distance (Phase 2c hunt shaping)
         self._personality = np.zeros(OBS.PERSONALITY_DIM, dtype=np.float32)
+        self._safe_episode = False
+        self._active_opponents = 0  # set per-episode in reset()
 
     # --- helpers --------------------------------------------------------------
     def _spawn_player(self, pid: str):
@@ -289,6 +322,20 @@ class AgarEnv(gym.Env):
             if c.owner_id == pid:
                 c.mass = mass
                 break
+
+    def _place_baited_mother_near_ego(self) -> None:
+        """E34 hazard episode: drop a heavily-baited mother ~450px from the ego so its food lure
+        pulls the small ego toward the deadly body. consumed_mass primes a big first bonus-food
+        burst; spawn_timer=0 mints it on the first step."""
+        s = _summary(self.world, self.ego_id)
+        if s is None:
+            return
+        cx, cy = s[0], s[1]
+        ang = float(self.np_random.random()) * 2.0 * math.pi
+        margin = 300.0
+        mx = min(max(cx + math.cos(ang) * 450.0, margin), sim._W["width"] - margin)
+        my = min(max(cy + math.sin(ang) * 450.0, margin), sim._W["height"] - margin)
+        self.world.mothers.append(sim.Mother(mx, my, consumed_mass=300.0, spawn_timer=0.0))
 
     def _nearest_food_dist(self) -> float:
         """Distance from the ego centroid to the nearest food pellet (for shaping).
@@ -330,6 +377,10 @@ class AgarEnv(gym.Env):
         world_seed = int(self.np_random.integers(0, 2**31 - 1))
         self.world = sim.World(seed=world_seed)
         self.world.spawn_food_field(self.cfg.food_count)
+        if self.cfg.virus_count > 0:
+            self.world.spawn_virus_field(self.cfg.virus_count)
+        if self.cfg.mother_count > 0:
+            self.world.spawn_mother_field(self.cfg.mother_count)
         self._spawn_player(self.ego_id)
         # Phase 2c: in ~half of episodes spawn the ego ALREADY GROWN. Hunting can only be
         # practiced when a catchable (smaller) cell exists, but the ego starts at the mass
@@ -338,9 +389,51 @@ class AgarEnv(gym.Env):
         # relative positions of smaller/bigger cells), so "when I'm bigger than X, chase X"
         # generalizes straight back to the mass-10 deploy start. The other half start at the
         # floor to keep the from-scratch forage→grow curve represented.
+        # Phase 3: is this a predator-free "safe boost" episode? Only meaningful when viruses
+        # AND opponents both exist (else episodes are already trivially safe or virus-free).
+        boostpop_on = self.cfg.virus_count > 0 or self.cfg.mother_count > 0
+        self._safe_episode = (
+            boostpop_on
+            and self.cfg.n_opponents > 0
+            and self.np_random.random() < self.cfg.safe_episode_prob
+        )
+        # hazard episode (E34/E36): small ego beside a baited mother, opponents STILL present —
+        # teaches avoid-the-lure without starving hunt/forage. Mutually exclusive with safe episodes.
+        self._hazard_episode = (
+            not self._safe_episode
+            and self.cfg.mother_count > 0
+            and self.cfg.n_opponents > 0
+            and self.np_random.random() < self.cfg.hazard_episode_prob
+        )
+        # top of the grown-spawn range: reach the MOTHER pop threshold (400) when mothers are on
+        # so mother-pops are practiced, else the virus threshold band (133), else a plain grown
+        # hunt spawn. The mother range also spans the eat/harmless boundaries (240/400).
+        if self.cfg.mother_count > 0:
+            pop_hi = 500.0
+        elif self.cfg.virus_count > 0:
+            pop_hi = 320.0
+        else:
+            pop_hi = 150.0
+
         min_mass = sim.CONFIG["player"]["minMass"]
-        if self.np_random.random() < 0.5:
-            self._set_player_mass(self.ego_id, float(self.np_random.uniform(30.0, 150.0)))
+        if self._safe_episode:
+            # start ALREADY in pop-range so the short episode is spent practicing pops, not
+            # foraging up from the mass floor (mirrors the grown-ego trick that made hunting
+            # learnable, E15). Lower bound 140 clears the virus threshold; pop_hi reaches the
+            # mother threshold when mothers are on.
+            self._set_player_mass(self.ego_id, float(self.np_random.uniform(140.0, pop_hi)))
+        elif self._hazard_episode:
+            # SMALL enough that a mother eats us on contact (< consumeThreshold ~240) → the lure is
+            # a lethal trap, not a free meal. A baited mother is placed right next to the ego.
+            self._set_player_mass(self.ego_id, float(self.np_random.uniform(40.0, 200.0)))
+            self._place_baited_mother_near_ego()
+        elif self.np_random.random() < 0.5:
+            # widen the grown-spawn into pop-range when viruses/mothers are on, so the ego
+            # sometimes starts BIG *with the predator present* — the "dangerous pop" lesson
+            # (pop->fragment->eaten) that pure flee episodes never reach, because a small ego
+            # rarely survives to the pop threshold while being hunted. Without this only the
+            # safe-pop side is learned (E29). Floor 30 keeps small-ego "mother eats me" encounters.
+            self._set_player_mass(self.ego_id, float(self.np_random.uniform(30.0, pop_hi)))
         ego_mass_now = self._ego_mass()
 
         # Spawn opponents at VARIED masses so predator/prey dynamics actually exist. Equal-size
@@ -352,7 +445,12 @@ class AgarEnv(gym.Env):
         #   opp2 = guaranteed EVASIVE PREY (0.5–0.75x ego) → huntable (< ego/1.25) but only
         #          slightly slower, so plain approach can't catch it — forces a split-lunge.
         #   opp3+ = spread prey→threat. Respawns (in step) come back at default mass — fine.
-        for i in range(self.cfg.n_opponents):
+        # safe episodes spawn no opponents (clean empty-threat-channel context for safe pops).
+        # hazard episodes KEEP opponents (E36): the baited mother is an ADDED hazard in an otherwise
+        # normal small-ego episode, so hunt/flee/forage stay rewarded and avoidance doesn't
+        # generalize into blanket timidity (the E35 collapse).
+        self._active_opponents = 0 if self._safe_episode else self.cfg.n_opponents
+        for i in range(self._active_opponents):
             self._spawn_player(f"opp{i}")
             if i == 0:
                 opp_mass = ego_mass_now * float(self.np_random.uniform(1.5, 3.0))
@@ -389,7 +487,7 @@ class AgarEnv(gym.Env):
         # chosen direction rather than stopping at a stale point.
         for _ in range(ACTION_REPEAT):
             OBS.action_to_input(w, self.ego_id, action)
-            for i in range(self.cfg.n_opponents):
+            for i in range(self._active_opponents):
                 pid = f"opp{i}"
                 if i == 0:                                  # smart predator
                     cmd = predator_action(w, pid, self.cfg.predator_vision)

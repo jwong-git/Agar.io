@@ -5,16 +5,25 @@ is hashed into policy.json (the "interface hash"). If you change anything here �
 channels, ring/direction counts, the action shape — the hash changes and old brains are
 rejected as incompatible (a HARD retrain). See docs/v0.7-rl-bots-plan.md.
 
-v0.7.0 layout (egocentric, normalized by config so map-size changes stay soft):
-  self (6)        : log-mass, cell-count, dist to L/R/T/B walls
-  food     (8x2)  : polar histogram, 8 directions x 2 distance rings
-  smaller  (8x2)  : opponents I can eat
-  bigger   (8x2)  : opponents that can eat me
-  virus    (8x1)  : RESERVED, zeros in v0.7.0 (kept so enabling viruses is a SOFT change)
-  mother   (8x1)  : RESERVED, zeros in v0.7.0
+v0.8.0 AFFORDANCE layout (egocentric, normalized by config so map-size changes stay soft).
+We encode what a thing DOES to the ego (its affordance), not its concrete type — so a new
+item type later maps onto an existing channel with NO hash bump. All spatial channels are
+8-direction x 2-ring polar histograms unless noted.
+  self (10)       : log-mass, cell-count, dist to L/R/T/B walls, + 4 buff-remaining scalars
+                    (raged, speed, antiAging, magnet) — zeros until powerups are simulated
+  resource (8x2)  : things to eat to grow, no risk — food (+ ejected blobs once ported)
+  prey     (8x2)  : opponent cells I can eat
+  threat   (8x2)  : opponent cells that can eat me (also the SAFETY signal for boost-pop)
+  boostpop (8x2)  : viruses/mothers I'm eligible to POP for a mass boost (risk = fragmenting)
+  hazard   (8x2)  : things that will eat/hurt me — a mother below my pop size (explosive later)
+  pickup   (8x2)  : beneficial buff pickups (speedCell/antiAging/magnet) — zeros until ported
+  reserved (8x1)  : zeros — hedge slot for a future, not-yet-imagined affordance class
   personality (4) : the reward weights, so the shared brain knows "who it is"
   --------------------------------------------------------------------
-  total = 6 + 16 + 16 + 16 + 8 + 8 + 4 = 74
+  total = 10 + 16 + 16 + 16 + 16 + 16 + 16 + 8 + 4 = 118
+
+This phase (virus+mother) populates boostpop + hazard; resource/prey/threat/self/personality
+carry the same info as the v0.7 food/smaller/bigger/self layout so behavior is recoverable.
 
 Action: MultiDiscrete([16, 2]) = (move direction bucket, split yes/no).
 """
@@ -33,16 +42,20 @@ OBS_RINGS = 2        # near / far
 VISION = 1200.0      # how far the bot perceives (world units)
 RING_EDGE = VISION / OBS_RINGS
 PERSONALITY_DIM = 4  # [w_mass, w_kill, w_death, w_survive]
+BUFF_DIM = 4         # self-buff remaining scalars: raged, speed, antiAging, magnet
+SELF_DIM = 6 + BUFF_DIM  # base self (6) + buff scalars (4)
 AIM_DIST = 400.0     # how far ahead the chosen direction aims the cursor
 
-# observation segment sizes, in order
+# observation segment sizes, in order (AFFORDANCE channels — see module docstring)
 _SEG = [
-    ("self", 6),
-    ("food", OBS_DIRS * OBS_RINGS),
-    ("smaller", OBS_DIRS * OBS_RINGS),
-    ("bigger", OBS_DIRS * OBS_RINGS),
-    ("virus", OBS_DIRS * 1),
-    ("mother", OBS_DIRS * 1),
+    ("self", SELF_DIM),
+    ("resource", OBS_DIRS * OBS_RINGS),
+    ("prey", OBS_DIRS * OBS_RINGS),
+    ("threat", OBS_DIRS * OBS_RINGS),
+    ("boostpop", OBS_DIRS * OBS_RINGS),
+    ("hazard", OBS_DIRS * OBS_RINGS),
+    ("pickup", OBS_DIRS * OBS_RINGS),
+    ("reserved", OBS_DIRS * 1),
     ("personality", PERSONALITY_DIM),
 ]
 OBS_DIM = sum(n for _, n in _SEG)
@@ -105,13 +118,15 @@ def build_observation(world: "sim.World", ego_id: str, personality: np.ndarray) 
         return obs
     cx, cy, total, biggest, count = summ
 
-    # --- self segment (offset 0..5) ---
+    # --- self segment (offset 0..9) ---
     obs[0] = math.log10(total + 1.0) / 4.0           # mass, log-compressed
     obs[1] = min(count / sim.CONFIG["player"]["maxCells"], 1.0)
     obs[2] = min(cx / VISION, 1.0)                    # dist to left wall
     obs[3] = min((_W["width"] - cx) / VISION, 1.0)    # right
     obs[4] = min(cy / VISION, 1.0)                    # top
     obs[5] = min((_W["height"] - cy) / VISION, 1.0)   # bottom
+    # obs[6..9] = buff-remaining scalars (raged, speed, antiAging, magnet): zero until the
+    # sim models powerups. Reserved now so enabling them later is a SOFT change.
 
     off = {name: 0 for name, _ in _SEG}
     acc = 0
@@ -121,21 +136,50 @@ def build_observation(world: "sim.World", ego_id: str, personality: np.ndarray) 
 
     eat_ratio = sim.CONFIG["player"]["eatRatio"]
 
-    # --- food histogram ---
+    # --- resource histogram (food now; ejected blobs once ported) ---
     for f in world.food:
-        _polar_add(obs, off["food"], f.x - cx, f.y - cy, 1.0)
+        _polar_add(obs, off["resource"], f.x - cx, f.y - cy, 1.0)
 
-    # --- opponent histograms (smaller = I can eat; bigger = can eat me) ---
+    # --- opponent histograms (prey = I can eat; threat = can eat me) ---
     for c in world.cells:
         if c.owner_id == ego_id:
             continue
         dx, dy = c.x - cx, c.y - cy
         if biggest >= c.mass * eat_ratio:
-            _polar_add(obs, off["smaller"], dx, dy, 1.0)
+            _polar_add(obs, off["prey"], dx, dy, 1.0)
         elif c.mass >= biggest * eat_ratio:
-            _polar_add(obs, off["bigger"], dx, dy, 1.0)
+            _polar_add(obs, off["threat"], dx, dy, 1.0)
 
-    # virus / mother channels stay zero in v0.7.0 (reserved).
+    # --- boost-pop: viruses (and mothers, later) I'm big enough to POP for a mass boost ---
+    # A virus only interacts with a cell whose mass >= popThreshold (world.ts skips smaller
+    # cells), so it's invisible — neither boost nor hazard — until the ego can actually pop it.
+    # The pop/avoid decision is left to the policy (mass-gain reward vs. fragmentation→death).
+    virus_pop = sim.CONFIG["virus"]["popThreshold"]
+    if biggest >= virus_pop:
+        for v in world.viruses:
+            _polar_add(obs, off["boostpop"], v.x - cx, v.y - cy, 1.0)
+
+    # --- mothers: size-conditional BOOST (poppable) or HAZARD (eats me) ---
+    # Same 3-regime split as world.ts eatMothers, evaluated against the ego's biggest cell:
+    #   biggest >= pop_threshold_eff -> boostpop (I can pop it for its full effective mass);
+    #   biggest <  consume_threshold -> hazard   (it will eat my cells below that mass -> death);
+    #   in between                   -> harmless, shown in NEITHER channel (the middle regime).
+    # Thresholds scale with the mother's effective mass (grows as it consumes cells). The
+    # pop/eat/avoid decision is the policy's — no hardcoded rule (replaces the bot.ts E4 hack).
+    mcfg = sim.CONFIG["mother"]
+    m_base = mcfg["mass"]
+    m_pop_ratio = mcfg["popThreshold"]
+    m_consume_ratio = mcfg["consumeMassRatio"]
+    for m in world.mothers:
+        eff = world.mother_effective_mass(m)
+        pop_thresh = m_pop_ratio * (eff / m_base)
+        consume_thresh = m_consume_ratio * eff
+        if biggest >= pop_thresh:
+            _polar_add(obs, off["boostpop"], m.x - cx, m.y - cy, 1.0)
+        elif biggest < consume_thresh:
+            _polar_add(obs, off["hazard"], m.x - cx, m.y - cy, 1.0)
+
+    # pickup / reserved channels stay zero until powerups are simulated.
 
     # --- personality (tail) ---
     obs[off["personality"]: off["personality"] + PERSONALITY_DIM] = personality

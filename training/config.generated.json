@@ -1,6 +1,6 @@
 {
   "__generated": "DO NOT EDIT — emitted by training/export-config.ts from shared/config.ts",
-  "__configHash": "71c67ebcfac26bfc",
+  "__configHash": "98adc8209cdf0fc9",
   "config": {
     "port": 8080,
     "tickRate": 30,
@@ -23,7 +23,7 @@
       "mergeCooldownPerMass": 25
     },
     "bots": {
-      "count": 5
+      "count": 10
     },
     "eject": {
       "minCellMass": 10,
@@ -43,7 +43,7 @@
       "shootVelocity": 900
     },
     "mother": {
-      "count": 3,
+      "count": 0,
       "mass": 300,
       "popThreshold": 400,
       "consumeMassRatio": 0.8,
@@ -60,14 +60,14 @@
       "foodFrictionMax": 0.9
     },
     "speedCell": {
-      "count": 5,
+      "count": 0,
       "mass": 60,
       "buffDurationMs": 30000,
       "speedMultiplier": 1.2,
       "respawnInterval": 1200
     },
     "explosive": {
-      "count": 5,
+      "count": 0,
       "mass": 80,
       "consumableMinMass": 1,
       "rageSpeedMultiplier": 2,
@@ -75,7 +75,7 @@
       "respawnInterval": 2500
     },
     "antiAging": {
-      "count": 5,
+      "count": 0,
       "mass": 80,
       "consumableMinMass": 1,
       "decayMultiplier": 0.5,
@@ -83,7 +83,7 @@
       "respawnInterval": 2500
     },
     "magnet": {
-      "count": 5,
+      "count": 0,
       "mass": 80,
       "consumableMinMass": 1,
       "buffDurationMs": 30000,

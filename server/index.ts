@@ -148,7 +148,12 @@ wss.on("connection", (socket) => {
   });
 
   socket.on("close", () => {
-    spectators.delete(socket);
+    if (spectators.delete(socket) && spectators.size === 0) {
+      // setSpeed is server-global; a spectator's fast-forward would otherwise
+      // persist after they leave, leaving the live game stuck sped up. Reset to
+      // the env-seeded base when the last spectator disconnects.
+      setSimSpeed(baseSimSpeed);
+    }
     const id = socketToPlayerId.get(socket);
     if (!id) return;
     world.removePlayer(id);
@@ -161,7 +166,8 @@ const tickIntervalMs = 1000 / CONFIG.tickRate;
 // sim-speed multiplier: ticks fire faster (game runs faster in real time) while the
 // virtual clock still advances by a fixed dt per step, so all game logic is unchanged —
 // only wall-clock pacing differs. Driven by spectator fast-forward; SIM_SPEED env seeds it.
-let simSpeed = Math.max(1, Math.min(10, Math.floor(Number(process.env.SIM_SPEED) || 1)));
+const baseSimSpeed = Math.max(1, Math.min(10, Math.floor(Number(process.env.SIM_SPEED) || 1)));
+let simSpeed = baseSimSpeed;
 let tickTimer = setInterval(tick, tickIntervalMs / simSpeed);
 function setSimSpeed(multiplier: number): void {
   const next = Math.max(1, Math.min(10, Math.floor(Number(multiplier) || 1)));

@@ -6,6 +6,322 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/).
 
 ---
 
+## v0.8.0k — 2026-07-12 (Phase 3: leftward-drift bug found; reverted to ppo_p3b_virus)
+
+Live spectate revealed all bots drift LEFT into the wall and ignore food — a bug every prior
+diagnostic missed because none tested small-bot free foraging. Root-caused to an intrinsic leftward
+policy bias that accumulates across the phase-3 warm-start chain (worst at `ppo_p3d`/`p3f`). Full
+investigation in experiment log E37.
+
+### Added
+- **`server/bot.forage.ts`** — free-forage steering diagnostic: spawns small bots in a food world,
+  reports mean-centroid-x drift + left-wall pinning across seeds. This is the check that would have
+  caught the bug; it's now part of the standard eval.
+- **`training/eval_forage.py`** — the Python mirror, used to prove the bias reproduces in-sim (py↔ts
+  parity intact) and to bisect where in the lineage it entered.
+
+### Changed
+- **`server/policy.json` → `ppo_p3b_virus`** (most-centered capable checkpoint: keeps flee/hunt +
+  virus-pop; drops p3d's mother pop/avoid). configHash `98adc8209cdf0fc9`.
+- **`shared/config.ts` — `mother.count` → 0** while steering is re-verified live.
+- **`training/config.generated.json`** regenerated (back to `98adc8209cdf0fc9`).
+
+### Notes
+- `ppo_p3d`/`p3e`/`p3f` are shelved as directionally biased (they pile bots into the left wall). The
+  bias is in the trained weights, NOT the py↔ts port (obs/action/constants are byte-identical and the
+  bias reproduces in both runtimes).
+- **Decision: accept `ppo_p3b_virus` as the shipped brain** (option A). Follow-up `bot.forage.ts`
+  wall-symmetry analysis confirmed p3b's small-cell wall-hugging is NEAREST-wall/symmetric (20% left ≈
+  chance) — a tactical behavior, matching the pre-phase-3 `p2c` brain the user already ran happily —
+  NOT the p3d left-bias (56% left, 0% right). p3b forages at the same rate as p2c, so it's back to
+  known-good behavior + virus-pop. Mothers stay off (p3b has no mother training). Retraining a
+  centered mother brain from the p3b base is deferred (Phase 3 follow-up).
+
+## v0.8.0j — 2026-07-12 (Phase 3: ppo_p3f deployed + mothers enabled)
+
+Mothers go LIVE. `ppo_p3f_mother` (E36) is now the deployed brain, the E4 flee reflex is kept as the
+reliability layer, and `mother.count` is back to 3. Rationale in experiment log E36.
+
+### Changed
+- **`server/policy.json` → `ppo_p3f_mother`** (interfaceHash `b202e550f9c4708f`, configHash
+  `b44dbc109e3bacd9`). Re-exported against the count-3 config so the boot-time soft config-drift check
+  stays silent (the only delta vs the training config is `mother.count`, which doesn't change
+  per-mother dynamics).
+- **`shared/config.ts` — `mother.count` 0→3.** Mothers spawn in the live game again.
+- **`training/config.generated.json`** regenerated (configHash `b44dbc109e3bacd9`).
+
+### Notes
+- **Deployed-combo diagnostic (p3f + E4 hack ON, the live config):** mother HAZARD survive **16/16**,
+  enteredKill 0/16, SAFE-POP 15/16 — reliable avoidance. The E4 hack still does the heavy lifting;
+  p3f's learned 62% avoidance (hack off) is a range-extending safety net, at no cost to hunt/forage
+  (equal to `ppo_p3d`). Dropping the hack for pure-learned avoidance remains a possible later call.
+- `ppo_p3f_mother.zip` versioned per the models/*.zip convention. Not committed until live-verified.
+
+## v0.8.0i — 2026-07-12 (Phase 3: E35 lure-retrain reverted; E36 gentler recalibration)
+
+The `ppo_p3e_mother` retrain from v0.8.0h taught mother-avoidance (hack off: 3→11/16) but the
+`HAZARD_EP_PROB=0.25` / no-opponent hazard episodes over-taught timidity — SAFE-POP 16→12/16,
+hunt 7→4/8, forage collapsed (WARN). Detail in experiment log E35.
+
+### Changed
+- **Reverted `server/policy.json` to `ppo_p3d_mother`** (the better all-rounder). `ppo_p3e_mother.zip`
+  shelved for record. Deploy state unchanged from v0.8.0g: E4 hack in place, `mother.count` 0.
+- **`training/env.py` — recalibrated hazard episodes (E36):** `HAZARD_EP_PROB` default 0.25→0.10,
+  and hazard episodes now **keep opponents + the normal food field** (previously zeroed opponents).
+  Rationale: at 0.25 with nothing to approach, "avoid the lure" generalized into "avoid everything";
+  making the baited mother an *added* hazard in an otherwise-normal episode keeps hunt/flee/forage
+  rewards live so avoidance can be learned without the collateral timidity tax.
+
+### Notes
+- **`ppo_p3f_mother` result (hack OFF, vs `ppo_p3d` measured back-to-back):** mother-avoidance
+  **3→10/16** with NO meaningful collateral (SAFE-POP 16→15, huntsplit 7→6, forage still PASS) — the
+  E36 recalibration fixed E35's timidity tax. But 10/16 (62%) is still short of the E4 hack's 16/16,
+  so the learned policy alone can't retire the hack. `ppo_p3f` strictly dominates `ppo_p3d` (equal
+  skills, 3.3× avoidance). Detail + full table in experiment log E36. Deploy state unchanged
+  (`policy.json` still `ppo_p3d`); awaiting the deploy decision. No commit until verified.
+
+## v0.8.0h — 2026-07-11 (Phase 3: mother food-lure ported into training + hazard episodes)
+
+Port the mother's bonus-food economy into the training sim so the policy can finally experience —
+and learn to resist — being lured onto a deadly mother (the gap E33 identified). Retrain
+`ppo_p3e_mother` launched; deploy pending the hack-OFF verification. Detail in experiment log E34.
+
+### Added
+- **`training/sim.py` — mother food economy** mirroring `world.ts`: `Food` gains
+  `vx/vy/friction/transient/source`; `step()` runs the mother spawn-timer + food drift/settle;
+  `_mother_spawn_food`/`_mint_mother_food`/`_random_food_friction` mint the drifting bonus-food
+  halo (the lure), draining `consumedMass`; `_eat_food` now removes transient mother food (and
+  decrements its source's `spawnedFood`/`bonusFoodCount`) instead of respawning it. `Mother`
+  `spawn_timer` now defaults to a full interval (was 0 — freshly-built mothers minted on tick 1).
+- **`training/env.py` — engineered hazard episodes** (`HAZARD_EP_PROB=0.25`): a fraction of episodes
+  spawn a small ego (40–200, eatable) beside a heavily-baited mother with no opponents, so the
+  lured-onto-a-mother→death lesson is frequent (mirrors E29's dangerous-pop episodes).
+- **`training/tests/test_parity.py`** — `test_mother_food_spawn` + `test_mother_food_transient_eat`.
+
+### Notes
+- Parity preserved: base food unchanged (vx=vy=0, respawns in place, same rng order) → golden
+  trajectory still 450/450; all 9 parity checks pass. No deploy change yet (`policy.json` still
+  `ppo_p3d_mother`; E4 hack in place; `mother.count` 0). `ppo_p3e_mother` trains with `--no-export`
+  — it will be evaluated with the E4 hack OFF and only deployed if pure-learned avoidance holds.
+
+## v0.8.0g — 2026-07-11 (Phase 3: mother hazard-avoid found NOT learned — E4 hack retained)
+
+Redesigned the mother hazard diagnostic and used it to test whether the E4 mother-flee hack could
+be retired. **It cannot yet:** the pure learned policy does not avoid a mother's food lure (survival
+5/16 with the hack off vs 16/16 with it on). Root cause + fix plan in experiment log E32-E33. The
+hack stays; `mother.count` stays 0.
+
+### Changed
+- **`server/bot.mother.ts` rewritten** into a conclusive test: bait is a dense cluster at the center
+  of an ENGORGED mother (kill zone too wide to graze around), with a no-mother CONTROL proving the
+  bait genuinely lures small bots. N bumped to 16. Verdict is now trustworthy (the E31 version was
+  too lenient). `M_N`/`M_CONSUMED`/`M_STEPS` env-tunable.
+- **`server/bot.virus.ts`**: `N_BOTS` made env-tunable (`V_N`); N=8 was too small to trust a rate
+  (a "regression" was really sampling noise — true safe-pop is ~97% @N=32, E31).
+
+### Findings (no deploy change)
+- **Mother POP is learned** (SAFE-POP 16/16). **Mother AVOID is NOT** — with the E4 hack removed,
+  small bots chase the mother's food lure into the kill zone and die (5/16 survive). The hack was
+  doing the avoidance all along; my earlier "confirmed" reading (E32) tested with the hack still in
+  and was retracted (E33).
+- **Root cause:** `sim.py`'s training mother never spawns its bonus-food lure (`motherSpawnFood` was
+  skipped), so the policy never experiences "lured onto a deadly mother" and never learns to resist
+  it — while deploy mothers DO spawn it. Next step (E34): port the mother food economy into `sim.py`,
+  retrain, and re-test with the hack OFF before retiring it.
+
+### Notes
+- No net deploy change this entry: `bot.ts` E4 hack restored, `mother.count` reverted to 0,
+  `policy.json` unchanged (`ppo_p3d_mother`), configHash `98adc8209cdf0fc9`. Working tree is back to
+  the safe baseline; the mother obs channels remain populated (harmless while mothers are off).
+
+## v0.8.0f — 2026-07-11 (Phase 3: mother brain trained + deployed; stale-config fix)
+
+Trained the mother-aware brain and evaluated it. Result: mother **safe-pop learned (7/8)** with
+**no regression** to viruses/base skills; deployed `ppo_p3d_mother`. Also caught + fixed a stale
+`config.generated.json`. Full detail in experiment log E31.
+
+### Added
+- **`server/bot.mother.ts`** — mother pop/eat/avoid A/B diagnostic: SAFE-POP (big bot pops a lone
+  mother — 7/8 ✓) + HAZARD (small bot lured by food on a mother should survive). The HAZARD scene
+  is currently **inconclusive** (bait grazeable from outside the kill radius; control == hazard) —
+  flagged for redesign before the E4 hack can be retired.
+- **`training/models/ppo_p3d_mother.zip`** — the mother-phase checkpoint (warm-start from
+  `ppo_p3c_virus`, 2M steps, `TRAIN_MOTHER=6 TRAIN_VIRUS=18 N_OPPONENTS=3 SAFE_EP_PROB=0.35`).
+
+### Changed
+- **`server/policy.json`** re-exported from `ppo_p3d_mother` (was `ppo_p3c_virus`). Strict superset:
+  virus 5/8·3/8 (identical to `ppo_p3c` back-to-back), forage/wall-flee/hunt-split unregressed
+  (hunt ≥ E29), plus mother SAFE-POP 7/8. interfaceHash unchanged; configHash now `98adc8209cdf0fc9`.
+- **`training/config.generated.json` regenerated** — it was STALE (spawn counts only: bots 5→10,
+  mother 3→0, virus 0→30; configHash `71c6…→98ad…`). No dynamics changed, so training stayed valid;
+  regenerated per the tracked-artifact rule so the deployed configHash matches live `shared/config.ts`.
+
+### Notes
+- **Process lessons (E31):** `train.py` auto-exports to `policy.json` unless `--no-export` (verify
+  before trusting a deployed brain); always pass `--out` (a bare smoke overwrote a tracked
+  checkpoint, restored from HEAD); and measure the baseline under CURRENT conditions before calling
+  a delta a regression (I briefly mis-read a pre-existing 5/8·3/8 virus score as mother-caused).
+- **Still open:** a conclusive hazard-avoid test, then — only if it passes — deleting the E4
+  `updateMotherFlee` hack + re-enabling `mother.count` + live-verify. Plus: is virus THREAT 3/8
+  (want ≤2, present in BOTH brains) real degradation vs E29's 2/8, or diagnostic/seed drift?
+
+## v0.8.0e — 2026-07-11 (Phase 3: mother port into sim + obs — hazard channel populated)
+
+Port the **mother** into the training sim + observation so the pop/eat/**avoid** decision can be
+*learned*, and populate the `hazard` channel for the first time (the mother is the first
+entity that can EAT the ego). This is the second affordance in the 118-dim schema after the
+virus (E29), and the last step before the `bot.ts` E4 mother-flee hack can be retired. See
+experiment log E30. **No interfaceHash bump** — `boostpop`/`hazard` already exist in the layout,
+so this is a SOFT change: the live `ppo_p3c_virus` brain stays loadable and the next train is a
+warm-start (no transplant needed).
+
+### Added
+- **`training/sim.py` — mother mechanic** mirroring `world.ts` eatMothers: `Mother` dataclass,
+  `mothers` list, `spawn_mother()`/`spawn_mother_field()`, `mother_effective_mass()`, and
+  `_eat_mothers()` — a 3-regime, size-conditional interaction on the ego's **biggest** cell
+  whose center is inside the mother's effective radius: `mass ≥ popThreshold_eff` (400 at base)
+  → `_pop_cell(+effMass)` boost + mother respawns; `mass < consumeThreshold` (0.8·effMass = 240
+  at base) → mother eats the cell (death, `consumedMass` grows); in between → harmless sit.
+  Inserted in `step()` in world.ts order (after eat-food, before virus collisions). Mother
+  **food-minting** (`motherSpawnFood`, which drains `consumedMass`) is deliberately NOT ported —
+  like virus feeding it needs the food economy; here `consumedMass` only grows.
+- **`training/obs.py` + `server/bot.ts` — `hazard` channel populated** (was always zero) plus
+  mothers added to `boostpop`, gated per regime against `biggest`. In lockstep across the py↔ts
+  drift surface; **no reward term added** — a pop is +effMass mass and a consume is a death, so
+  existing `delta_mass`/death rewards drive the emergent pop/eat/avoid conditional (E25/E29).
+- **`training/env.py` — mothers in the training arena** via `TRAIN_MOTHER` env (default 0; the
+  mother phase sets it explicitly, ~6 for a 2500px world). Grown-spawn ranges widened to reach
+  the mother pop threshold (400) in both safe and predator episodes so mother-pops — and the
+  "dangerous pop" lesson — are reachable (mothers pop at 400 vs the virus's 133).
+- **`training/tests/test_parity.py` — three mother unit tests**: `test_mother_pop` (grown cell
+  pops into 8 pieces, total = cell+effMass−1tick decay, mother respawns), `test_mother_consume`
+  (small cell eaten → death killedBy Mother, `consumedMass` += mass·convertRate), and
+  `test_mother_sits_harmless` (middle-regime cell neither pops nor is eaten). All PASS.
+
+### Notes
+- Verified: `tsc` clean; parity 450/450 (golden trajectory has no mothers → unchanged) + 3 new
+  mother tests; interfaceHash unchanged `b202e550f9c4708f` on both sides (still matches deployed
+  `policy.json`); obs probe confirms the 3 regimes (ego 100→hazard, 320→neither, 470→boostpop).
+- **Not yet done** (post-training): the mother phase train (`ppo_p3d_mother`, warm-start
+  `ppo_p3c_virus`, `TRAIN_MOTHER` + context separation), the `bot.mother.ts` A/B diagnostic,
+  deleting the E4 `updateMotherFlee` hack, and re-enabling `mother.count` in deploy config.
+
+## v0.8.0d — 2026-07-11 (housekeeping: speed bug + artifact tracking)
+
+### Fixed
+- **Speed-persistence bug (`server/index.ts`)** — spectator `setSpeed` is server-global,
+  so a spectator's fast-forward stayed in effect after they disconnected, leaving the live
+  game stuck sped up. Now the last spectator's disconnect resets `simSpeed` to the
+  env-seeded base (`baseSimSpeed`, captured once from `SIM_SPEED`, default 1). Reuses the
+  existing `setSimSpeed()` so the tick timer + log line stay consistent.
+
+### Added
+- **Tracked `server/bot.virus.ts`** (the SAFE-vs-predator virus A/B diagnostic, E29) and
+  **`server/policy.transplant-backup.json`** (pre-transplant brain snapshot, E27) in git —
+  previously untracked.
+
+## v0.8.0a — 2026-06-22 (Phase 3 kickoff: affordance obs schema)
+
+Begin putting viruses + mothers into the bot's observation so the pop/eat/avoid behavior can be
+*learned* (replacing the `bot.ts` mother-flee deployment hack, E4). First step is a one-time obs
+redesign: encode entities by **affordance** (what a thing does to the ego) rather than concrete
+type, so future item types map onto existing channels with no further hash bump. See experiment
+log E25.
+
+### Changed
+- **`training/obs.py` + `server/bot.ts` — new 118-dim AFFORDANCE observation** (was 74-dim),
+  in lockstep across the py↔ts drift surface. Layout: `self(10)` (6 base + 4 reserved buff
+  scalars) · `resource(16)` (food, +blobs later) · `prey(16)` · `threat(16)` · `boostpop(16)` ·
+  `hazard(16)` · `pickup(16)` · `reserved(8)` · `personality(4)`. This step **populates only
+  resource/prey/threat** (the renamed v0.7 food/smaller/bigger) so behavior stays recoverable;
+  boost-pop/hazard/pickup/reserved + the buff scalars are zero until their mechanics are
+  simulated. Net stays `[64,64]`.
+- **`interfaceHash` bumped** `4b320c3600daf2ff → b202e550f9c4708f`. This is a HARD interface
+  change: the live 74-dim `policy.json` (ppo_p2c) is now rejected by `bot.ts` (falls back to
+  scripted) until a brain is retrained on the 118-dim schema. Tagged `v0.7.0-stable` as the
+  restore point.
+
+### Notes
+- Verified: `tsc` clean; `sim.py`↔`world.ts` dynamics parity 450/450; obs self-consistency
+  (resource/prey/threat populate, new channels zero, personality tail exact, dim 118 both sides).
+- `--warm-start` from ppo_p2c is impossible across the obs-dim change (SB3 rejects the obs-space
+  mismatch) — the baseline is re-established on the new schema next.
+- Sanity train (`ppo_p3_sanity`, 400k, food-only): ep_rew_mean 0→**2.1**, explained_variance
+  0.30→**0.84**, no entropy collapse → the 118-dim schema is learnable.
+
+## v0.8.0b — 2026-06-22 (Phase 3: virus port into sim.py + boost-pop channel)
+
+Port viruses into the training sim so the **pop/avoid** decision can be learned (the first
+affordance to fill the new `boostpop` channel). A virus is a risk/reward object: a cell ≥
+`virus.popThreshold` that touches one POPS — gaining the virus's mass but shattering into many
+vulnerable pieces. The pop/avoid conditional is meant to EMERGE from existing rewards (the +mass
+boost vs. fragmentation→death), not a hardcoded rule — so no new reward term was added.
+
+### Added
+- **`training/sim.py` — virus mechanic** mirroring `world.ts`: `Virus` dataclass, `viruses`
+  list, `spawn_virus()`/`spawn_virus_field()`, virus drift (friction, no-op until blob feeding
+  is ported), `_handle_virus_collisions()` (cell ≥ popThreshold engulfing a virus → pop +
+  respawn) and `_pop_cell()` (split into ≤8 pieces flung outward, mirrors `popCell`). Inserted
+  in `step()` in world.ts order (after eat-food, before merge). Blob-feeding/shooting of viruses
+  is deliberately NOT ported (needs ejected blobs — a later affordance).
+- **`training/obs.py` + `server/bot.ts` — boost-pop channel populated** from `world.viruses`,
+  gated on `biggest >= virus.popThreshold` (a virus is invisible to a cell too small to pop it,
+  matching world.ts). In lockstep across the py↔ts drift surface.
+- **`training/env.py` — viruses in the training arena** via `TRAIN_VIRUS` env (default 12;
+  deploy `virus.count` is temporarily 0 for food-only observation, so training injects them).
+- **`training/tests/test_parity.py` — two virus unit tests**: `test_virus_pop` (grown cell pops
+  into 8 pieces, total mass = cell+virus−1tick decay, virus respawns) and
+  `test_virus_ignored_when_small` (sub-threshold cell does not pop). Both PASS.
+- **`server/bot.virus.ts` — pop/avoid A/B diagnostic**: same grown bots run SAFE (no predator →
+  want HIGH pop) vs THREAT (predator on the virus → want LOW pop); a held virus reference proves
+  a pop. PASS = pops the safe boost AND declines the trap. (Meaningful once a virus-aware brain
+  is exported — Stage A2.)
+
+### Notes
+- Verified: `tsc` clean; all 4 parity tests pass (incl. the 2 new virus tests); dynamics
+  trajectory still 450/450 (virus code is a no-op when no viruses present, so the golden
+  scenario is unaffected).
+
+## v0.8.0c — 2026-06-22 (baseline recovery via weight transplant + virus training)
+
+Stage A1 (warm-start the food-only forager straight into the full Phase-2c opponent scenario)
+FAILED — it plateaued at ep_rew −0.86 because it skipped the curriculum difficulty ramp (a
+forager dropped into the smart-predator deep end gets farmed before it learns flee). See E27.
+Recovered the baseline a better way: a surgical weight transplant.
+
+### Added
+- **`training/transplant.py`** — copies the 74-dim `ppo_p2c` brain into a 118-dim shell. The new
+  layout is a superset, so the 58 signal-carrying dims (self-base, food→resource, smaller→prey,
+  bigger→threat, personality) remap 1:1 into their renamed positions and the 60 new dims
+  (boostpop/hazard/pickup/reserved + buff scalars) get zero input weights. Result is behaviorally
+  identical to ppo_p2c (new channels are zero in the obs too), recovering the full v0.7 baseline
+  on the new schema with ZERO retraining. Output: `models/ppo_p3_transplant.zip`.
+- **`training/env.py` — context-separation for virus learning** (`SAFE_EP_PROB`, default 0.35):
+  a fraction of episodes spawn no opponents and start the ego in pop-range, so the bot gets clean
+  "safe boost" practice. Without this the ever-present predator punishes every pop and the bot
+  would just learn "never pop" (the E22 trap). Per-episode opponent count now drives both the
+  reset spawn and the step opponent loop.
+
+### Changed
+- **`server/policy.json` → the transplanted 118-dim brain** (from `ppo_p3_transplant.zip`,
+  interfaceHash `b202e550f9c4708f`). Re-verified live behavior via the diagnostics: forage 4/4,
+  wall-flee 8/8 survived / 6/8 slid, hunt-split 8/8 split / 6/8 ate — matches ppo_p2c exactly.
+
+### Notes
+- `ppo_p3a_baseline.zip` (the failed A1) is kept only as a record; not used.
+
+### Virus result (Stages A2 → A2b)
+- **A2 (`ppo_p3b_virus`)** taught a WEAK pop/avoid conditional (safe 5/8, threat 3/8). Diagnosed:
+  the bot only got the *safe*-pop lesson — a small ego rarely survives to popThreshold while
+  hunted, so it never experienced a *dangerous* pop.
+- **A2b (`ppo_p3c_virus`, deployed)** fixed it by also starting the ego grown in predator
+  episodes (env.py grown-spawn widened 30→320 when viruses on) + density 12→18. Result via
+  `server/bot.virus.ts`: **SAFE 7/8 pop, THREAT 2/8 pop — PASS**. No regression (forage 4/4,
+  wall-flee 8/8 / 6/8 slid, hunt 8/8 split / 5/8 ate, jiggle 21%). Virus pop/avoid is the first
+  LEARNED affordance in the new schema. `server/policy.json` now = `ppo_p3c_virus`.
+- **`server/bot.virus.ts` diagnostic hardened**: predator placed tangentially (can't self-pop the
+  virus) and a pop detected by the bot's OWN fragmentation (cell-count >1), not "virus gone."
+
 ## v0.7.2e — 2026-06-19 (wall-slide flee reflex + Phase 2d prep)
 
 Live play of the Phase 2c brain (E18): hunting works, but fleeing bots run straight away from a
